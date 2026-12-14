@@ -65,7 +65,6 @@ footer{padding:18px 0;font-size:.875rem}
 .viewfinder video{display:block;width:100%;height:clamp(190px,38vh,380px);object-fit:contain}
 .viewfinder span{position:absolute;inset:26% 8%;border:2px solid #fff;border-radius:8px;pointer-events:none}
 #photo-drop{margin-top:12px;min-height:94px}
-.reason{width:13rem;padding:7px;border:1px solid #a8bacb;border-radius:6px;background:white}
 @media(max-width:720px){main{padding:24px 14px}.bar{padding:0 14px}.workflow{grid-template-columns:1fr;gap:14px}.card{padding:15px}.roster-head{align-items:flex-start;flex-wrap:wrap}.roster{margin-top:14px}}
 @media(max-width:600px){
   table,tbody,tr,td{display:block;width:100%;min-width:0}
@@ -76,5 +75,4 @@ footer{padding:18px 0;font-size:.875rem}
   tbody td::before{content:attr(data-label);font-weight:700;color:var(--muted);text-align:left;flex:none}
   tbody td:first-child{font-size:1rem;font-weight:700}
   tbody td:last-child{justify-content:flex-end}
-  .reason{width:min(13rem,65%);font-size:1rem}
 }

@@ -34,7 +34,7 @@
         </div>
         <div class="camera-panel" id="camera-panel" hidden>
           <div class="viewfinder"><video id="camera-video" autoplay muted playsinline aria-label="후면 카메라 미리보기"></video><span aria-hidden="true"></span></div>
-          <p>라벨 번호가 화면에 선명하게 보이면 촬영하세요.</p>
+          <p>물품고유번호나 RFID가 선명하게 나오도록 라벨을 가까이에서 찍으세요.</p>
           <div class="camera-actions">
             <button type="button" class="primary" id="camera-shot" disabled>촬영하고 추가</button>
             <button type="button" id="camera-close">카메라 닫기</button>
@@ -56,12 +56,12 @@
     </div>
     <section class="card roster" aria-labelledby="roster-title">
       <div class="roster-head">
-        <div><h2 id="roster-title">불용처리 대상 명단 <span id="count">0</span></h2><p>처리할 물품과 불용 사유를 확인한 뒤 엑셀로 저장하세요.</p></div>
+        <div><h2 id="roster-title">불용처리 대상 명단 <span id="count">0</span></h2><p>대상 물품을 확인한 뒤 엑셀로 저장하세요.</p></div>
         <button class="primary" id="export" disabled>엑셀 다운로드</button>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>품명</th><th>물품고유번호</th><th>G2B 목록번호</th><th>설치장소</th><th>취득금액</th><th>불용 사유</th><th><span class="sr">삭제</span></th></tr></thead>
+          <thead><tr><th>품명</th><th>물품고유번호</th><th>G2B 목록번호</th><th>설치장소</th><th>취득금액</th><th><span class="sr">삭제</span></th></tr></thead>
           <tbody id="roster"></tbody>
         </table>
         <p id="empty" class="empty">추가된 물품이 없습니다.</p>

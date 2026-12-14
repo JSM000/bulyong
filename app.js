@@ -202,16 +202,6 @@ function renderRoster() {
       cell.dataset.label = label;
       cell.textContent = value ?? "—";
     }
-    const reason = document.createElement("input");
-    reason.type = "text";
-    reason.className = "reason";
-    reason.placeholder = "선택 입력";
-    reason.value = record.disposalReason || "";
-    reason.setAttribute("aria-label",(record.id || record.name || "물품") + " 불용 사유");
-    reason.addEventListener("change",() => {record.disposalReason = reason.value.trim(); persist();});
-    const reasonCell = tr.insertCell();
-    reasonCell.dataset.label = "불용 사유";
-    reasonCell.append(reason);
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "삭제";
@@ -283,30 +273,42 @@ async function getWorker() {
 
 async function readPhoto(file, worker, indexes) {
   const image = await createImageBitmap(file);
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d");
-  let result;
   try {
-    for (const pass of [{crop:0, angle:0, psm:"11"},{crop:.54,angle:-3,psm:"11"},{crop:0,angle:-3,psm:"6"}]) {
-      const height = image.height * (1 - pass.crop);
-      const scale = Math.min(1.8,2400 / Math.max(image.width,height));
-      canvas.width = Math.round(image.width * scale);
-      canvas.height = Math.round(height * scale);
-      context.fillStyle = "#fff";
-      context.fillRect(0,0,canvas.width,canvas.height);
-      context.save();
-      context.translate(canvas.width / 2,canvas.height / 2);
-      context.rotate(pass.angle * Math.PI / 180);
-      context.filter = "grayscale(1) contrast(1.45)";
-      context.drawImage(image,0,image.height * pass.crop,image.width,height,-canvas.width / 2,-canvas.height / 2,canvas.width,canvas.height);
-      context.restore();
-      await worker.setParameters({tessedit_pageseg_mode:pass.psm});
-      const {data} = await worker.recognize(canvas);
-      const attempt = identify(data.text,indexes);
-      if (attempt.auto) return attempt;
-      if (!result || attempt.records.length) result = attempt;
+    const oriented = document.createElement("canvas");
+    const crop = document.createElement("canvas");
+    const context = oriented.getContext("2d");
+    const cropContext = crop.getContext("2d");
+    // Portrait images may contain either an upright label or a sideways one.
+    const angles = image.width < image.height ? [90,270,0,180] : [0,180,90,270];
+    const scale = Math.min(1.8,2400 / Math.max(image.width,image.height));
+    const width = Math.max(1,Math.round(image.width * scale));
+    const height = Math.max(1,Math.round(image.height * scale));
+    const candidates = new Set();
+    for (const retry of [false,true]) {
+      await worker.setParameters({tessedit_pageseg_mode:retry ? "6" : "11"});
+      for (const angle of angles) {
+        const swapped = angle % 180 !== 0;
+        oriented.width = swapped ? height : width;
+        oriented.height = swapped ? width : height;
+        context.fillStyle = "#fff";
+        context.fillRect(0,0,oriented.width,oriented.height);
+        context.translate(oriented.width / 2,oriented.height / 2);
+        context.rotate((angle - (retry ? 3 : 0)) * Math.PI / 180);
+        context.filter = retry ? "grayscale(1) contrast(1.65)" : "grayscale(1) contrast(1.45)";
+        context.drawImage(image,-width / 2,-height / 2,width,height);
+        if (retry) {
+          const top = Math.floor(oriented.height * .5);
+          crop.width = oriented.width;
+          crop.height = oriented.height - top;
+          cropContext.drawImage(oriented,0,top,crop.width,crop.height,0,0,crop.width,crop.height);
+        }
+        const {data} = await worker.recognize(retry ? crop : oriented);
+        const attempt = identify(data.text,indexes);
+        if (attempt.auto) return attempt;
+        for (const record of attempt.records) candidates.add(record);
+      }
     }
-    return result;
+    return {records:[...candidates],auto:false};
   } finally {
     image.close();
   }
@@ -335,7 +337,7 @@ async function scan(files) {
         } else {
           review++;
           showResult(file.name,records.length ? records.length + "건 발견 · 추가할 물품을 선택하세요."
-            : "번호를 찾지 못했습니다. 번호를 직접 입력해 검색하세요.",records);
+            : "번호를 찾지 못했습니다. 라벨을 가까이에서 다시 찍거나 번호를 직접 검색하세요.",records);
         }
       } catch {
         review++;
@@ -359,9 +361,8 @@ function exportWorkbook() {
     const groups = new Map();
     for (const record of records) {
       const key = signature(record.headers);
-      if (!groups.has(key)) groups.set(key,[[...record.headers,"불용 사유"]]);
-      const sourceCells = Array.from({length:record.headers.length},(_,column) => record.cells[column]);
-      groups.get(key).push([...sourceCells,record.disposalReason || ""]);
+      if (!groups.has(key)) groups.set(key,[record.headers]);
+      groups.get(key).push(record.cells);
     }
     const workbook = XLSX.utils.book_new();
     for (const [i,grid] of [...groups.values()].entries()) {
