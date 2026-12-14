@@ -290,6 +290,25 @@ async function getWorker() {
   return workerPromise;
 }
 
+async function decodePhoto(file) {
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(file);
+    } catch {
+      // Some devices can display image files that their bitmap decoder rejects.
+    }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return image;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 async function readPhoto(file, worker, indexes, guide) {
   const candidates = new Set();
   const recognize = async input => {
@@ -299,7 +318,13 @@ async function readPhoto(file, worker, indexes, guide) {
     return attempt.auto ? attempt : null;
   };
   const readDetectedLabels = async source => {
-    const labels = labelRegion.detect(source);
+    let labels;
+    try {
+      labels = typeof labelRegion === "undefined" ? [] : labelRegion.detect(source);
+    } catch {
+      // A failed optional crop should still allow full-image OCR.
+      return null;
+    }
     if (!labels.length) return null;
     await worker.setParameters({tessedit_pageseg_mode:"11"});
     for (const label of labels) {
@@ -324,7 +349,7 @@ async function readPhoto(file, worker, indexes, guide) {
     const direct = await recognize(guide);
     if (direct) return direct;
   }
-  const image = await createImageBitmap(file);
+  const image = await decodePhoto(file);
   try {
     const detected = await readDetectedLabels(image);
     if (detected) return detected;
@@ -370,7 +395,7 @@ async function readPhoto(file, worker, indexes, guide) {
     }
     return {records:[...candidates],auto:false};
   } finally {
-    image.close();
+    image.close?.();
   }
 }
 
