@@ -278,14 +278,18 @@ async function readPhoto(file, worker, indexes) {
     const crop = document.createElement("canvas");
     const context = oriented.getContext("2d");
     const cropContext = crop.getContext("2d");
-    // Portrait images may contain either an upright label or a sideways one.
-    const angles = image.width < image.height ? [90,270,0,180] : [0,180,90,270];
-    const scale = Math.min(1.8,2400 / Math.max(image.width,image.height));
-    const width = Math.max(1,Math.round(image.width * scale));
-    const height = Math.max(1,Math.round(image.height * scale));
+    const angles = image.width < image.height ? [0,90,270,180] : [0,180,90,270];
     const candidates = new Set();
-    for (const retry of [false,true]) {
-      await worker.setParameters({tessedit_pageseg_mode:retry ? "6" : "11"});
+    const passes = [
+      {mode:"11",regions:[[0,0,1,1]],limit:2400,tilt:0,contrast:1.45},
+      {mode:"11",regions:[[.06,.47,.88,.32],[.06,.2,.88,.42],[.06,.04,.88,.35]],limit:4200,tilt:0,contrast:1.25},
+      {mode:"6",regions:[[0,.5,1,.5]],limit:3000,tilt:-3,contrast:1.65}
+    ];
+    for (const pass of passes) {
+      await worker.setParameters({tessedit_pageseg_mode:pass.mode});
+      const scale = Math.min(1.8,pass.limit / Math.max(image.width,image.height));
+      const width = Math.max(1,Math.round(image.width * scale));
+      const height = Math.max(1,Math.round(image.height * scale));
       for (const angle of angles) {
         const swapped = angle % 180 !== 0;
         oriented.width = swapped ? height : width;
@@ -293,19 +297,24 @@ async function readPhoto(file, worker, indexes) {
         context.fillStyle = "#fff";
         context.fillRect(0,0,oriented.width,oriented.height);
         context.translate(oriented.width / 2,oriented.height / 2);
-        context.rotate((angle - (retry ? 3 : 0)) * Math.PI / 180);
-        context.filter = retry ? "grayscale(1) contrast(1.65)" : "grayscale(1) contrast(1.45)";
+        context.rotate((angle + pass.tilt) * Math.PI / 180);
+        context.filter = "grayscale(1) contrast(" + pass.contrast + ")";
         context.drawImage(image,-width / 2,-height / 2,width,height);
-        if (retry) {
-          const top = Math.floor(oriented.height * .5);
-          crop.width = oriented.width;
-          crop.height = oriented.height - top;
-          cropContext.drawImage(oriented,0,top,crop.width,crop.height,0,0,crop.width,crop.height);
+        for (const [left,top,w,h] of pass.regions) {
+          let input = oriented;
+          if (w !== 1 || h !== 1) {
+            const x = Math.floor(left * oriented.width);
+            const y = Math.floor(top * oriented.height);
+            crop.width = Math.max(1,Math.floor(w * oriented.width));
+            crop.height = Math.max(1,Math.floor(h * oriented.height));
+            cropContext.drawImage(oriented,x,y,crop.width,crop.height,0,0,crop.width,crop.height);
+            input = crop;
+          }
+          const {data} = await worker.recognize(input);
+          const attempt = identify(data.text,indexes);
+          if (attempt.auto) return attempt;
+          for (const record of attempt.records) candidates.add(record);
         }
-        const {data} = await worker.recognize(retry ? crop : oriented);
-        const attempt = identify(data.text,indexes);
-        if (attempt.auto) return attempt;
-        for (const record of attempt.records) candidates.add(record);
       }
     }
     return {records:[...candidates],auto:false};
