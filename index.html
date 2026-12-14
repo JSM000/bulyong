@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="라벨 사진에서 물품번호를 읽고, 원본 엑셀에서 찾아 새 명단을 만듭니다.">
+  <title>물품 라벨 스캔</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/xlsx.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header><div class="bar"><span class="brand-icon" aria-hidden="true">▦</span> 물품관리 <span class="divider"></span> <span class="muted">라벨 스캔</span></div></header>
+  <main>
+    <div class="intro">
+      <h1>물품 라벨 스캔</h1>
+      <p>휴대폰으로 물품 라벨을 차례로 찍어 불용처리 대상 명단을 만드세요.</p>
+    </div>
+    <div class="workflow">
+      <section class="card" aria-labelledby="source-title">
+        <h2 id="source-title">원본 엑셀</h2>
+        <label class="picker" id="source-drop">
+          <input id="source" type="file" accept=".xlsx">
+          <span class="icon" aria-hidden="true">▤</span>
+          <strong>원본 엑셀 선택</strong><span>.xlsx 파일을 선택하거나 끌어다 놓으세요</span>
+        </label>
+        <p class="status" id="source-status" role="status">물품목록정보 파일을 불러오세요.</p>
+      </section>
+      <section class="card" aria-labelledby="photo-title">
+        <h2 id="photo-title">라벨 사진</h2>
+        <div class="camera-actions">
+          <button class="primary" type="button" id="camera-open" disabled>후면 카메라 열기</button>
+          <label class="camera-native">기본 카메라로 찍기<input id="camera-file" type="file" accept="image/*" capture="environment" disabled></label>
+        </div>
+        <div class="camera-panel" id="camera-panel" hidden>
+          <div class="viewfinder"><video id="camera-video" autoplay muted playsinline aria-label="후면 카메라 미리보기"></video><span aria-hidden="true"></span></div>
+          <p>라벨 번호가 화면에 선명하게 보이면 촬영하세요.</p>
+          <div class="camera-actions">
+            <button type="button" class="primary" id="camera-shot" disabled>촬영하고 추가</button>
+            <button type="button" id="camera-close">카메라 닫기</button>
+          </div>
+        </div>
+        <p class="status" id="photo-status" role="status">원본 엑셀을 불러오면 스캔할 수 있습니다.</p>
+        <label class="picker" id="photo-drop">
+          <input id="photos" type="file" accept="image/*" multiple disabled>
+          <img id="preview" alt="" hidden>
+          <span class="icon" aria-hidden="true">▣</span>
+          <strong>갤러리에서 선택</strong><span>저장된 라벨 사진을 여러 장 선택할 수 있습니다</span>
+        </label>
+        <form id="lookup">
+          <label for="query">번호 직접 검색</label>
+          <div class="search"><input id="query" placeholder="물품고유번호, RFID 또는 G2B 목록번호" disabled required><button disabled>검색</button></div>
+        </form>
+        <div id="results"></div>
+      </section>
+    </div>
+    <section class="card roster" aria-labelledby="roster-title">
+      <div class="roster-head">
+        <div><h2 id="roster-title">불용처리 대상 명단 <span id="count">0</span></h2><p>처리할 물품과 불용 사유를 확인한 뒤 엑셀로 저장하세요.</p></div>
+        <button class="primary" id="export" disabled>엑셀 다운로드</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>품명</th><th>물품고유번호</th><th>G2B 목록번호</th><th>설치장소</th><th>취득금액</th><th>불용 사유</th><th><span class="sr">삭제</span></th></tr></thead>
+          <tbody id="roster"></tbody>
+        </table>
+        <p id="empty" class="empty">추가된 물품이 없습니다.</p>
+      </div>
+    </section>
+    <footer>사진과 엑셀은 브라우저에서 처리됩니다.</footer>
+  </main>
+</body>
+</html>
