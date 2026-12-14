@@ -7,6 +7,7 @@
   <title>물품 라벨 스캔</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="vendor/xlsx.js"></script>
+  <script defer src="label-region.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -33,8 +34,8 @@
           <label class="camera-native">기본 카메라로 찍기<input id="camera-file" type="file" accept="image/*" capture="environment" disabled></label>
         </div>
         <div class="camera-panel" id="camera-panel" hidden>
-          <div class="viewfinder"><video id="camera-video" autoplay muted playsinline aria-label="후면 카메라 미리보기"></video><span aria-hidden="true"></span></div>
-          <p>물품고유번호나 RFID가 선명하게 나오도록 라벨을 가까이에서 찍으세요.</p>
+          <div class="viewfinder"><video id="camera-video" autoplay muted playsinline aria-label="후면 카메라 미리보기"></video><span id="camera-guide" aria-hidden="true"></span></div>
+          <p>물품고유번호와 RFID가 있는 줄을 흰 안내선 안에 맞춰 촬영하세요.</p>
           <div class="camera-actions">
             <button type="button" class="primary" id="camera-shot" disabled>촬영하고 추가</button>
             <button type="button" id="camera-close">카메라 닫기</button>

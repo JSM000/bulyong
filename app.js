@@ -80,6 +80,24 @@ function closeCamera() {
   updateCameraControls();
 }
 
+function cropCameraGuide(frame, videoBox, guideBox) {
+  const scale = Math.min(videoBox.width / frame.width,videoBox.height / frame.height);
+  if (!scale) return null;
+  // object-fit: contain centers the image within the video element.
+  const imageLeft = videoBox.left + (videoBox.width - frame.width * scale) / 2;
+  const imageTop = videoBox.top + (videoBox.height - frame.height * scale) / 2;
+  const left = Math.max(0,Math.floor((guideBox.left - imageLeft) / scale));
+  const top = Math.max(0,Math.floor((guideBox.top - imageTop) / scale));
+  const right = Math.min(frame.width,Math.ceil((guideBox.right - imageLeft) / scale));
+  const bottom = Math.min(frame.height,Math.ceil((guideBox.bottom - imageTop) / scale));
+  if (right <= left || bottom <= top) return null;
+  const crop = document.createElement("canvas");
+  crop.width = right - left;
+  crop.height = bottom - top;
+  crop.getContext("2d").drawImage(frame,left,top,crop.width,crop.height,0,0,crop.width,crop.height);
+  return crop;
+}
+
 async function captureLabel() {
   const video = $("camera-video");
   if (busy || capturing || !cameraStream || !video.videoWidth) return;
@@ -90,9 +108,10 @@ async function captureLabel() {
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
     canvas.getContext("2d").drawImage(video,0,0);
+    const guide = cropCameraGuide(canvas,video.getBoundingClientRect(),$("camera-guide").getBoundingClientRect());
     const photo = await new Promise(resolve => canvas.toBlob(resolve,"image/jpeg",0.92));
     if (!photo) throw new Error("촬영 실패");
-    await scan([new File([photo],"라벨 " + new Date().toLocaleTimeString("ko-KR"),{type:"image/jpeg"})]);
+    await scan([new File([photo],"라벨 " + new Date().toLocaleTimeString("ko-KR"),{type:"image/jpeg"})],guide);
   } catch {
     status("photo-status","사진을 저장하지 못했습니다. 다시 촬영하세요.","error");
   } finally {
@@ -271,15 +290,49 @@ async function getWorker() {
   return workerPromise;
 }
 
-async function readPhoto(file, worker, indexes) {
+async function readPhoto(file, worker, indexes, guide) {
+  const candidates = new Set();
+  const recognize = async input => {
+    const {data} = await worker.recognize(input);
+    const attempt = identify(data.text,indexes);
+    for (const record of attempt.records) candidates.add(record);
+    return attempt.auto ? attempt : null;
+  };
+  const readDetectedLabels = async source => {
+    const labels = labelRegion.detect(source);
+    if (!labels.length) return null;
+    await worker.setParameters({tessedit_pageseg_mode:"11"});
+    for (const label of labels) {
+      const upright = await recognize(label);
+      if (upright) return {...upright,rectified:true};
+      const rotated = document.createElement("canvas");
+      rotated.width = label.width;
+      rotated.height = label.height;
+      const context = rotated.getContext("2d");
+      context.translate(rotated.width,rotated.height);
+      context.rotate(Math.PI);
+      context.drawImage(label,0,0);
+      const flipped = await recognize(rotated);
+      if (flipped) return {...flipped,rectified:true};
+    }
+    return null;
+  };
+  if (guide) {
+    const detected = await readDetectedLabels(guide);
+    if (detected) return detected;
+    await worker.setParameters({tessedit_pageseg_mode:"11"});
+    const direct = await recognize(guide);
+    if (direct) return direct;
+  }
   const image = await createImageBitmap(file);
   try {
+    const detected = await readDetectedLabels(image);
+    if (detected) return detected;
     const oriented = document.createElement("canvas");
     const crop = document.createElement("canvas");
     const context = oriented.getContext("2d");
     const cropContext = crop.getContext("2d");
     const angles = image.width < image.height ? [0,90,270,180] : [0,180,90,270];
-    const candidates = new Set();
     const passes = [
       {mode:"11",regions:[[0,0,1,1]],limit:2400,tilt:0,contrast:1.45},
       {mode:"11",regions:[[.06,.47,.88,.32],[.06,.2,.88,.42],[.06,.04,.88,.35]],limit:4200,tilt:0,contrast:1.25},
@@ -310,10 +363,8 @@ async function readPhoto(file, worker, indexes) {
             cropContext.drawImage(oriented,x,y,crop.width,crop.height,0,0,crop.width,crop.height);
             input = crop;
           }
-          const {data} = await worker.recognize(input);
-          const attempt = identify(data.text,indexes);
-          if (attempt.auto) return attempt;
-          for (const record of attempt.records) candidates.add(record);
+          const attempt = await recognize(input);
+          if (attempt) return attempt;
         }
       }
     }
@@ -323,7 +374,7 @@ async function readPhoto(file, worker, indexes) {
   }
 }
 
-async function scan(files) {
+async function scan(files, guide = null) {
   if (!catalog || busy || !files.length) return;
   setBusy(true);
   let added = 0, duplicates = 0, review = 0;
@@ -337,12 +388,13 @@ async function scan(files) {
       $("preview").src = photoUrl;
       $("preview").hidden = false;
       try {
-        const {records,auto} = await readPhoto(file,worker,catalog.indexes);
+        const {records,auto,rectified} = await readPhoto(file,worker,catalog.indexes,index === 0 ? guide : null);
         if (auto) {
           const record = records[0];
           const isNew = add(record);
           if (isNew) added++; else duplicates++;
-          showResult(file.name,(isNew ? "추가됨" : "이미 추가됨") + " · " + record.name + " · " + record.id);
+          showResult(file.name,(isNew ? "추가됨" : "이미 추가됨") + " · " + record.name + " · " + record.id
+            + (rectified ? " · 라벨 자동 보정" : ""));
         } else {
           review++;
           showResult(file.name,records.length ? records.length + "건 발견 · 추가할 물품을 선택하세요."
