@@ -185,9 +185,9 @@ function identify(text, indexes) {
   const exact = [...new Set([...found.id,...found.rfid])];
   if (exact.length) {
     const agrees = !found.g2b.length || found.g2b.includes(exact[0]);
-    return {records:exact, auto:exact.length === 1 && agrees};
+    return {records:exact, exact, auto:exact.length === 1 && agrees};
   }
-  return {records:found.g2b,auto:false};
+  return {records:found.g2b,exact,auto:false};
 }
 
 function persist() {
@@ -311,11 +311,13 @@ async function decodePhoto(file) {
 
 async function readPhoto(file, worker, indexes, guide) {
   const candidates = new Set();
+  const exactMatches = new Set();
   const recognize = async input => {
     const {data} = await worker.recognize(input);
     const attempt = identify(data.text,indexes);
     for (const record of attempt.records) candidates.add(record);
-    return attempt.auto ? attempt : null;
+    for (const record of attempt.exact) exactMatches.add(record);
+    return attempt.auto && exactMatches.size === 1 ? attempt : null;
   };
   const readDetectedLabels = async source => {
     let labels;
@@ -354,44 +356,24 @@ async function readPhoto(file, worker, indexes, guide) {
     const detected = await readDetectedLabels(image);
     if (detected) return detected;
     const oriented = document.createElement("canvas");
-    const crop = document.createElement("canvas");
     const context = oriented.getContext("2d");
-    const cropContext = crop.getContext("2d");
     const angles = image.width < image.height ? [0,90,270,180] : [0,180,90,270];
-    const passes = [
-      {mode:"11",regions:[[0,0,1,1]],limit:2400,tilt:0,contrast:1.45},
-      {mode:"11",regions:[[.06,.47,.88,.32],[.06,.2,.88,.42],[.06,.04,.88,.35]],limit:4200,tilt:0,contrast:1.25},
-      {mode:"6",regions:[[0,.5,1,.5]],limit:3000,tilt:-3,contrast:1.65}
-    ];
-    for (const pass of passes) {
-      await worker.setParameters({tessedit_pageseg_mode:pass.mode});
-      const scale = Math.min(1.8,pass.limit / Math.max(image.width,image.height));
-      const width = Math.max(1,Math.round(image.width * scale));
-      const height = Math.max(1,Math.round(image.height * scale));
-      for (const angle of angles) {
-        const swapped = angle % 180 !== 0;
-        oriented.width = swapped ? height : width;
-        oriented.height = swapped ? width : height;
-        context.fillStyle = "#fff";
-        context.fillRect(0,0,oriented.width,oriented.height);
-        context.translate(oriented.width / 2,oriented.height / 2);
-        context.rotate((angle + pass.tilt) * Math.PI / 180);
-        context.filter = "grayscale(1) contrast(" + pass.contrast + ")";
-        context.drawImage(image,-width / 2,-height / 2,width,height);
-        for (const [left,top,w,h] of pass.regions) {
-          let input = oriented;
-          if (w !== 1 || h !== 1) {
-            const x = Math.floor(left * oriented.width);
-            const y = Math.floor(top * oriented.height);
-            crop.width = Math.max(1,Math.floor(w * oriented.width));
-            crop.height = Math.max(1,Math.floor(h * oriented.height));
-            cropContext.drawImage(oriented,x,y,crop.width,crop.height,0,0,crop.width,crop.height);
-            input = crop;
-          }
-          const attempt = await recognize(input);
-          if (attempt) return attempt;
-        }
-      }
+    const scale = Math.min(1.8,2400 / Math.max(image.width,image.height));
+    const width = Math.max(1,Math.round(image.width * scale));
+    const height = Math.max(1,Math.round(image.height * scale));
+    await worker.setParameters({tessedit_pageseg_mode:"11"});
+    for (const angle of angles) {
+      const swapped = angle % 180 !== 0;
+      oriented.width = swapped ? height : width;
+      oriented.height = swapped ? width : height;
+      context.fillStyle = "#fff";
+      context.fillRect(0,0,oriented.width,oriented.height);
+      context.translate(oriented.width / 2,oriented.height / 2);
+      context.rotate(angle * Math.PI / 180);
+      context.filter = "grayscale(1) contrast(1.45)";
+      context.drawImage(image,-width / 2,-height / 2,width,height);
+      const attempt = await recognize(oriented);
+      if (attempt) return attempt;
     }
     return {records:[...candidates],auto:false};
   } finally {
