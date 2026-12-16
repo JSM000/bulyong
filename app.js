@@ -7,8 +7,16 @@ const storageKey = "inventory-label-roster-v1";
 const rows = new Map();
 let catalog, busy = false, workerPromise, photoUrl;
 let cameraStream, openingCamera = false, capturing = false, cameraRequest = 0;
+// JSON turns the Date cells read with cellDates into ISO strings; revive them so exports keep real dates.
+const storedDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+function restoreRecord(record) {
+  if (Array.isArray(record.cells)) {
+    record.cells = record.cells.map(cell => typeof cell === "string" && storedDate.test(cell) ? new Date(cell) : cell);
+  }
+  return record;
+}
 try {
-  for (const record of JSON.parse(localStorage.getItem(storageKey) || "[]")) rows.set(record.key, record);
+  for (const record of JSON.parse(localStorage.getItem(storageKey) || "[]")) rows.set(record.key, restoreRecord(record));
 } catch { /* Browsers can disable local storage. */ }
 
 function normalize(value) {
