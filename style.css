@@ -67,6 +67,26 @@ footer{padding:18px 0;font-size:.875rem}
 .viewfinder canvas{touch-action:none;cursor:grab}
 .viewfinder canvas:active{cursor:grabbing}
 .viewfinder span{position:absolute;inset:26% 8%;border:2px solid #fff;border-radius:8px;pointer-events:none}
+.progress{margin-top:12px;border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+.progress-name{font-size:.8125rem;color:var(--muted);margin:0 0 8px;overflow-wrap:anywhere}
+.progress ol{list-style:none;margin:0;padding:0}
+.step{display:grid;grid-template-columns:22px 1fr auto;column-gap:10px;align-items:center;padding:6px 0;font-size:.875rem;color:var(--muted)}
+.step-mark{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:.8125rem;font-weight:700;line-height:1;border:2px solid var(--border)}
+.step-state{font-weight:700}
+.step-detail{grid-column:2/-1;margin:0;font-size:.8125rem;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.step.running strong,.step.done strong,.step.same strong,.step.warn strong,.step.fail strong{color:#14253b}
+.step.running .step-mark{border-color:var(--border);border-top-color:var(--primary);animation:spin .8s linear infinite}
+.step.done .step-mark,.step.same .step-mark{background:var(--primary);border-color:var(--primary);color:#fff}
+.step.warn .step-mark{background:#8a5a00;border-color:#8a5a00;color:#fff}
+.step.fail .step-mark{background:#a32630;border-color:#a32630;color:#fff}
+.step.running .step-state,.step.done .step-state,.step.same .step-state{color:var(--primary)}
+.step.warn .step-state{color:#8a5a00}
+.step.fail .step-state{color:#a32630}
+.progress details{margin-top:6px;border-top:1px solid var(--border);padding-top:8px;font-size:.8125rem;color:var(--muted)}
+.progress summary{cursor:pointer;font-weight:700;padding:4px 0}
+.progress details li{padding:3px 0;line-height:1.5;overflow-wrap:anywhere}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.step.running .step-mark{animation:none}}
 #photo-drop{margin-top:12px;min-height:94px}
 @media(max-width:720px){main{padding:24px 14px}.bar{padding:0 14px}.workflow{grid-template-columns:1fr;gap:14px}.card{padding:15px}.roster-head{align-items:flex-start;flex-wrap:wrap}.roster{margin-top:14px}}
 @media(max-width:600px){

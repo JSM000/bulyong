@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="라벨 사진에서 물품번호를 읽고, 원본 엑셀에서 찾아 새 명단을 만듭니다.">
   <title>물품 라벨 스캔</title>
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=4">
   <script defer src="vendor/xlsx.js"></script>
   <script defer src="label-region.js"></script>
-  <script defer src="app.js?v=10"></script>
+  <script defer src="app.js?v=11"></script>
 </head>
 <body>
   <header><div class="bar"><span class="brand-icon" aria-hidden="true">▦</span> 물품관리 <span class="divider"></span> <span class="muted">라벨 스캔</span></div></header>
@@ -35,7 +35,7 @@
         </div>
         <div class="camera-panel" id="camera-panel" hidden>
           <div class="viewfinder"><video id="camera-video" autoplay muted playsinline aria-label="후면 카메라 미리보기"></video><span id="camera-guide" aria-hidden="true"></span></div>
-          <p>물품고유번호와 RFID가 있는 줄을 흰 안내선 안에 맞춰 촬영하세요.</p>
+          <p>라벨에서 15~20cm 떨어져 번호가 있는 줄을 흰 안내선 안에 맞추고, 글자가 또렷해지면 촬영하세요.</p>
           <div class="camera-actions">
             <button type="button" class="primary" id="camera-shot" disabled>촬영하고 추가</button>
             <button type="button" id="camera-close">카메라 닫기</button>
@@ -52,6 +52,11 @@
           </div>
         </div>
         <p class="status" id="photo-status" role="status">원본 엑셀을 불러오면 스캔할 수 있습니다.</p>
+        <section class="progress" id="progress" aria-label="인식 단계" hidden>
+          <p class="progress-name" id="progress-name"></p>
+          <ol id="progress-steps"></ol>
+          <details id="progress-log" hidden><summary></summary><ol></ol></details>
+        </section>
         <label class="picker" id="photo-drop">
           <input id="photos" type="file" accept="image/*" multiple disabled>
           <img id="preview" alt="" hidden>

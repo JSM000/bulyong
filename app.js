@@ -68,6 +68,7 @@ async function openCamera() {
     cameraStream = stream;
     $("camera-video").srcObject = stream;
     await $("camera-video").play();
+    tuneCamera(stream.getVideoTracks()[0]);
     if (request === cameraRequest) status("photo-status","촬영 후 인식이 끝나면 다음 물품을 이어서 찍을 수 있습니다.");
   } catch {
     if (request !== cameraRequest) return;
@@ -89,6 +90,66 @@ function closeCamera() {
   $("camera-video").srcObject = null;
   $("camera-panel").hidden = true;
   updateCameraControls();
+}
+
+const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+
+// Filling the guide at 1x means holding the phone about 10cm away, closer than many main lenses can focus.
+// 2x zoom gives the same framing from about 20cm.
+async function tuneCamera(track) {
+  try {
+    let abilities = {};
+    // Chrome on Android reports these only a moment after the camera starts.
+    for (let i = 0; i < 6 && track.readyState === "live"; i++) {
+      abilities = track.getCapabilities?.() || {};
+      if (abilities.zoom || abilities.focusMode) break;
+      await wait(250);
+    }
+    const settings = {};
+    if (abilities.focusMode?.includes("continuous")) settings.focusMode = "continuous";
+    if (abilities.zoom) {
+      const unit = abilities.zoom.min >= 10 ? 100 : 1;  // Older Chrome counts zoom in percent.
+      settings.zoom = Math.min(abilities.zoom.max,Math.max(abilities.zoom.min,2 * unit));
+    }
+    if (Object.keys(settings).length) await track.applyConstraints({advanced:[settings]});
+  } catch { /* The camera still works without these. */ }
+}
+
+// A still photo is sharper than a video frame, but not every browser can take one, and some never answer.
+let stillAvailable = true;
+async function takeStill(track, aspect) {
+  if (!stillAvailable || typeof ImageCapture === "undefined") return null;
+  const within = (promise, ms) => Promise.race([promise,wait(ms).then(() => { throw new Error("시간 초과"); })]);
+  let image;
+  try {
+    const capture = new ImageCapture(track);
+    const settings = {};
+    try {
+      const {imageWidth,imageHeight} = await within(capture.getPhotoCapabilities(),1000);
+      const fit = (range, size) => Math.min(range.max,Math.max(range.min,size));
+      if (imageWidth?.max && imageHeight?.max) {
+        const landscape = imageWidth.max >= imageHeight.max;
+        settings.imageWidth = fit(imageWidth,landscape ? 4000 : 3000);
+        settings.imageHeight = fit(imageHeight,landscape ? 3000 : 4000);
+      }
+    } catch { /* Use the browser's default size. */ }
+    image = await createImageBitmap(await within(capture.takePhoto(settings),4000));
+    // Turned differently from the preview: the guide could not be placed on it.
+    if ((image.width > image.height) !== (aspect > 1)) return null;
+    // The preview is the middle of the photo, cut to the video's shape.
+    const width = Math.min(image.width,image.height * aspect), height = width / aspect;
+    const scale = Math.min(1,4000 / Math.max(width,height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    canvas.getContext("2d").drawImage(image,(image.width - width) / 2,(image.height - height) / 2,width,height,0,0,canvas.width,canvas.height);
+    return canvas;
+  } catch {
+    stillAvailable = false;  // Do not make every later shot wait for the same failure.
+    return null;
+  } finally {
+    image?.close?.();
+  }
 }
 
 function cropCameraGuide(frame, videoBox, guideBox) {
@@ -114,23 +175,40 @@ async function captureLabel() {
   if (busy || capturing || !cameraStream || !video.videoWidth) return;
   capturing = true;
   updateCameraControls();
+  const track = cameraStream.getVideoTracks()[0];
   try {
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext("2d").drawImage(video,0,0);
-    const videoBox = video.getBoundingClientRect();
-    const guide = cropCameraGuide(canvas,videoBox,$("camera-guide").getBoundingClientRect());
+    status("photo-status","촬영 중… 휴대폰을 움직이지 마세요.");
+    const frame = document.createElement("canvas");
+    frame.width = video.videoWidth;
+    frame.height = video.videoHeight;
+    frame.getContext("2d").drawImage(video,0,0);
+    const still = await takeStill(track,frame.width / frame.height);
+    if (!cameraStream) {
+      status("photo-status","카메라를 닫아 촬영을 취소했습니다.");
+      return;
+    }
+    const canvas = still || frame;
+    const videoBox = video.getBoundingClientRect(), guideBox = $("camera-guide").getBoundingClientRect();
+    // A still may be framed slightly differently from the preview, so leave a margin around the guide.
+    const margin = still ? guideBox.width * 0.06 : 0;
+    const guide = cropCameraGuide(canvas,videoBox,{left:Math.max(videoBox.left,guideBox.left - margin),right:Math.min(videoBox.right,guideBox.right + margin),
+      top:Math.max(videoBox.top,guideBox.top - margin),bottom:Math.min(videoBox.bottom,guideBox.bottom + margin)});
     // Scan only what was on screen, so a label hidden outside the preview is never added.
     const visible = cropCameraGuide(canvas,videoBox,videoBox) || canvas;
     const photo = await new Promise(resolve => visible.toBlob(resolve,"image/jpeg",0.92));
     if (!photo) throw new Error("촬영 실패");
-    await scan([new File([photo],"라벨 " + new Date().toLocaleTimeString("ko-KR"),{type:"image/jpeg"})],guide);
+    await scan([new File([photo],"라벨 " + new Date().toLocaleTimeString("ko-KR"),{type:"image/jpeg"})],guide,
+      (still ? "고화질 사진 " : "영상 화면 ") + canvas.width + "×" + canvas.height);
   } catch {
     status("photo-status","사진을 저장하지 못했습니다. 다시 촬영하세요.","error");
   } finally {
     capturing = false;
     updateCameraControls();
+    // Some phones stop the preview after a still photo.
+    if (cameraStream && track.readyState === "ended") {
+      closeCamera();
+      openCamera();
+    }
   }
 }
 
@@ -448,7 +526,7 @@ function identify(text, indexes) {
   const confirmed = found.id.filter(record => found.rfid.includes(record));
   if (exact.length) {
     const agrees = !found.g2b.length || found.g2b.includes(exact[0]);
-    return {records:exact,exact,confirmed,near:[],auto:exact.length === 1 && agrees};
+    return {records:exact,exact,confirmed,near:[],read,found,auto:exact.length === 1 && agrees};
   }
   // A well-formed number missing from the catalog is likely one misread digit: offer its neighbours, never auto-add.
   const near = new Set();
@@ -460,7 +538,7 @@ function identify(text, indexes) {
     }
   }
   const nearList = [...near].sort((a,b) => found.g2b.includes(b) - found.g2b.includes(a));
-  return {records:[...nearList,...found.g2b.filter(record => !near.has(record))],exact,confirmed,near:nearList,auto:false};
+  return {records:[...nearList,...found.g2b.filter(record => !near.has(record))],exact,confirmed,near:nearList,read,found,auto:false};
 }
 
 function persist() {
@@ -509,7 +587,7 @@ function renderRoster() {
   $("roster").replaceChildren(fragment);
 }
 
-function showResult(label, message, records = []) {
+function showResult(label, message, records = [], onAdd = null) {
   const section = document.createElement("div");
   section.className = "candidate";
   const caption = document.createElement("p");
@@ -527,7 +605,7 @@ function showResult(label, message, records = []) {
       button.textContent = button.disabled ? "추가됨" : "추가";
     };
     update();
-    button.addEventListener("click",() => { add(record); update(); });
+    button.addEventListener("click",() => { add(record); update(); onAdd?.(record); });
     option.append(info,button);
     section.append(option);
   }
@@ -616,13 +694,126 @@ function rotated(source, angle) {
   return canvas;
 }
 
+const stepNames = {prepare:"인식 준비",label:"라벨 찾기",ocr:"번호 읽기 (OCR)",match:"엑셀 대조",add:"명단 추가"};
+const stepStates = {wait:["","대기"],running:["","진행 중"],done:["✓","성공"],same:["✓","이미 있음"],warn:["!","확인 필요"],fail:["✕","실패"],skip:["–","건너뜀"]};
+const kindNames = {id:"고유번호",rfid:"RFID",g2b:"G2B"};
+
+const progress = {
+  photo:0,
+  start(name) {
+    this.photo++;
+    $("progress").hidden = false;
+    $("progress-name").textContent = name;
+    $("progress-steps").replaceChildren(...Object.entries(stepNames).map(([key,label]) => {
+      const item = document.createElement("li");
+      item.id = "step-" + key;
+      const mark = document.createElement("span"), title = document.createElement("strong");
+      const state = document.createElement("span"), detail = document.createElement("p");
+      mark.className = "step-mark";
+      mark.setAttribute("aria-hidden","true");
+      title.textContent = label;
+      state.className = "step-state";
+      detail.className = "step-detail";
+      item.append(mark,title,state,detail);
+      return item;
+    }));
+    for (const key of Object.keys(stepNames)) this.step(key,"wait");
+    $("progress-log").hidden = true;
+    $("progress-log").querySelector("ol").replaceChildren();
+    $("progress").scrollIntoView({block:"nearest"});
+    return this.photo;
+  },
+  step(key, state, detail = "") {
+    const item = $("step-" + key), [mark,text] = stepStates[state];
+    item.className = "step " + state;
+    item.querySelector(".step-mark").textContent = mark;
+    item.querySelector(".step-state").textContent = text;
+    item.querySelector(".step-detail").textContent = detail;
+    item.querySelector(".step-detail").hidden = !detail;
+  },
+  attempt(text) {
+    const log = $("progress-log"), item = document.createElement("li");
+    const list = log.querySelector("ol");
+    item.textContent = (list.children.length + 1) + ". " + text;
+    list.append(item);
+    log.hidden = false;
+    log.querySelector("summary").textContent = "시도별 기록 " + list.children.length + "회";
+  },
+  // Whatever was under way failed; the steps after it never ran.
+  stop(detail) {
+    let failed = false;
+    for (const key of Object.keys(stepNames)) {
+      const state = $("step-" + key).classList;
+      if (state.contains("running") && !failed) {
+        failed = true;
+        this.step(key,"fail",detail);
+      } else if (state.contains("running") || state.contains("wait")) this.step(key,"skip");
+    }
+  }
+};
+
+function nextPaint() {
+  // Label detection blocks the page, so let the current step show first. The timer covers hidden tabs.
+  return Promise.race([new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve))),
+    new Promise(resolve => setTimeout(resolve,60))]);
+}
+
+function formatNumber(kind, key) {
+  if (kind === "rfid") return "KKR-GAM-" + key.slice(6);
+  return kind === "g2b" ? key.slice(0,8) + "-" + key.slice(8) : key;
+}
+
+function describeRead(read, kinds = ["id","rfid","g2b"]) {
+  return kinds.map(kind => kindNames[kind] + " " + (read[kind].length
+    ? read[kind].slice(0,2).map(key => formatNumber(kind,key)).join(", ") + (read[kind].length > 2 ? " 외 " + (read[kind].length - 2) + "개" : "")
+    : "못 읽음")).join(" · ");
+}
+
+function describeAttempt(method, attempt, accepted) {
+  const kinds = Object.keys(kindNames).filter(kind => attempt.read[kind].length);
+  if (!kinds.length) return method + " → 번호 못 읽음";
+  const result = accepted ? "엑셀과 일치" : attempt.exact.length ? "엑셀에 있지만 확정하지 못함"
+    : attempt.found.g2b.length ? "G2B 번호만 일치" : "엑셀에 없음";
+  return method + " → " + describeRead(attempt.read,kinds) + " → " + result;
+}
+
+function reportMatch(record, attempt) {
+  const kinds = ["id","rfid","g2b"].filter(kind => kind === "id" || attempt.read[kind].length || record[kind]);
+  const agreed = kinds.filter(kind => attempt.found[kind].includes(record));
+  progress.step("ocr","done",describeRead(attempt.read,kinds));
+  progress.step("match","done",record.name + " · " + agreed.map(kind => kindNames[kind]).join(", ") + " 일치");
+}
+
+// Explains an unsettled photo step by step and returns the message for the result list.
+function reportReview({records,read,exact,near}) {
+  const readAny = read.id.length || read.rfid.length || read.g2b.length;
+  if (!readAny) {
+    progress.step("ocr","fail","번호를 하나도 읽지 못했습니다. 사진이 흐리면 15~20cm 떨어져서 다시 찍어 보세요.");
+    progress.step("match","skip");
+    progress.step("add","skip");
+    return "번호를 읽지 못했습니다. 초점을 맞춰 다시 찍거나 번호를 직접 검색하세요.";
+  }
+  progress.step("ocr",read.id.length || read.rfid.length ? "done" : "warn",describeRead(read));
+  if (!records.length) {
+    progress.step("match","fail","읽은 번호가 엑셀에 없습니다.");
+    progress.step("add","skip");
+    return "읽은 번호가 엑셀에 없습니다 (" + describeRead(read,Object.keys(kindNames).filter(kind => read[kind].length))
+      + "). 다시 찍거나 번호를 직접 검색하세요.";
+  }
+  if (exact.length) progress.step("match","warn","읽은 번호들이 서로 다른 물품을 가리킵니다.");
+  else if (near.length) progress.step("match","fail","읽은 번호가 엑셀에 없습니다. 한 자리만 다른 물품이 " + near.length + "건 있습니다.");
+  else progress.step("match","warn","G2B 번호만 일치합니다. 같은 번호의 물품이 " + records.length + "건 있습니다.");
+  progress.step("add","warn","아래 목록에서 물품을 직접 선택하세요.");
+  return records.length + "건 발견 · 추가할 물품을 선택하세요.";
+}
+
 async function readPhoto(file, worker, indexes, guide) {
+  const read = {id:new Set(),rfid:new Set(),g2b:new Set()};
+  let attempts = 0;
   const rank = new Map();  // record -> 0 exact, 1 one digit away, 2 same G2B number
   const exactMatches = new Set();
   const votes = new Map();
-  const recognize = async input => {
-    const {data} = await worker.recognize(input);
-    const attempt = identify(data.text,indexes);
+  const judge = attempt => {
     for (const record of attempt.records) {
       const level = attempt.exact.includes(record) ? 0 : attempt.near.includes(record) ? 1 : 2;
       rank.set(record,Math.min(rank.get(record) ?? 2,level));
@@ -637,86 +828,113 @@ async function readPhoto(file, worker, indexes, guide) {
     votes.set(record,(votes.get(record) || 0) + 1);
     return exactMatches.size === 1 || votes.get(record) >= 2 ? attempt : null;
   };
-  const readDetectedLabels = async source => {
+  const recognize = async (input, method) => {
+    progress.step("ocr","running",++attempts + "번째 시도 · " + method);
+    const {data} = await worker.recognize(input);
+    const attempt = identify(data.text,indexes);
+    for (const kind of Object.keys(read)) for (const key of attempt.read[kind]) read[kind].add(key);
+    const accepted = judge(attempt);
+    progress.attempt(describeAttempt(method,attempt,accepted));
+    return accepted;
+  };
+  const readDetectedLabels = async (source, place) => {
     let labels;
+    progress.step("label","running",place + "에서 찾는 중");
+    await nextPaint();
     try {
       labels = typeof labelRegion === "undefined" ? [] : labelRegion.detect(source);
     } catch {
       // A failed optional crop should still allow full-image OCR.
-      return {found:0};
+      labels = [];
     }
-    for (const label of labels) {
+    if (labels.length) progress.step("label","done",place + "에서 라벨로 보이는 영역 " + labels.length + "개를 찾았습니다.");
+    else progress.step("label","warn",place + "에서 찾지 못해 이미지를 그대로 읽습니다.");
+    for (const [index,label] of labels.entries()) {
+      const name = "찾은 라벨 " + (index + 1);
       // Small, far-away labels are enlarged so capitals come out roughly 30px tall.
       const scale = Math.min(3,Math.max(1,360 / label.height),2400 / Math.max(label.width,label.height));
       const clean = enhance(label,scale);
       // Rectified labels are always landscape, so the only unknown is upside down.
-      const upright = await recognize(clean);
+      const upright = await recognize(clean,name);
       if (upright) return {found:labels.length,hit:{...upright,rectified:true}};
-      const flipped = await recognize(rotated(clean,180));
+      const flipped = await recognize(rotated(clean,180),name + " 뒤집기");
       if (flipped) return {found:labels.length,hit:{...flipped,rectified:true}};
     }
     return {found:labels.length};
   };
   let guideLabels = 0;
   if (guide) {
-    const detected = await readDetectedLabels(guide);
+    const detected = await readDetectedLabels(guide,"안내선 안");
     if (detected.hit) return detected.hit;
     guideLabels = detected.found;
-    const direct = await recognize(enhance(guide));
+    const direct = await recognize(enhance(guide,Math.min(1,2400 / Math.max(guide.width,guide.height))),"안내선 안 전체");
     if (direct) return direct;
   }
+  if (!guideLabels) progress.step("label","running","사진을 여는 중");
   const image = await decodePhoto(file);
   try {
     // The photo was framed by the guide: when labels were already found and read there, looking for them again repeats the work.
     if (!guideLabels) {
-      const detected = await readDetectedLabels(image);
+      const detected = await readDetectedLabels(image,"사진 전체");
       if (detected.hit) return detected.hit;
     }
     const angles = image.width < image.height ? [0,90,270,180] : [0,180,90,270];
     const prepared = enhance(image,Math.min(1.8,2400 / Math.max(image.width,image.height)));
     for (const angle of angles) {
-      const attempt = await recognize(angle ? rotated(prepared,angle) : prepared);
+      const attempt = await recognize(angle ? rotated(prepared,angle) : prepared,"사진 전체" + (angle ? " " + angle + "° 회전" : ""));
       if (attempt) return attempt;
     }
-    return {records:[...rank].sort((a,b) => a[1] - b[1]).map(([record]) => record),auto:false};
+    return {records:[...rank].sort((a,b) => a[1] - b[1]).map(([record]) => record),auto:false,
+      read:Object.fromEntries(Object.entries(read).map(([kind,keys]) => [kind,[...keys]])),
+      exact:[...exactMatches],near:[...rank].filter(([,level]) => level === 1).map(([record]) => record)};
   } finally {
     image.close?.();
   }
 }
 
-async function scan(files, guide = null) {
+async function scan(files, guide = null, source = "") {
   if (!catalog || busy || !files.length) return;
   setBusy(true);
   let added = 0, duplicates = 0, review = 0;
   try {
     status("photo-status","문자 인식 모듈을 준비하는 중… 첫 실행은 시간이 걸릴 수 있습니다.");
+    progress.start(files[0].name);
+    progress.step("prepare","running","문자 인식 모듈을 불러오는 중");
     const worker = await getWorker();
     for (const [index,file] of files.entries()) {
+      const photo = index ? progress.start(file.name) : progress.photo;
+      progress.step("prepare","done",source);
       status("photo-status","사진 인식 중 · " + (index + 1) + " / " + files.length + " · " + file.name);
       if (photoUrl) URL.revokeObjectURL(photoUrl);
       photoUrl = URL.createObjectURL(file);
       $("preview").src = photoUrl;
       $("preview").hidden = false;
       try {
-        const {records,auto,rectified} = await readPhoto(file,worker,catalog.indexes,index === 0 ? guide : null);
+        const outcome = await readPhoto(file,worker,catalog.indexes,index === 0 ? guide : null);
+        const {records,auto,rectified} = outcome;
         if (auto) {
           const record = records[0];
+          reportMatch(record,outcome);
           const isNew = add(record);
+          progress.step("add",isNew ? "done" : "same",isNew ? "" : "이미 명단에 있는 물품이라 다시 추가하지 않았습니다.");
           if (isNew) added++; else duplicates++;
           showResult(file.name,(isNew ? "추가됨" : "이미 추가됨") + " · " + record.name + " · " + record.id
             + (rectified ? " · 라벨 자동 보정" : ""));
         } else {
           review++;
-          showResult(file.name,records.length ? records.length + "건 발견 · 추가할 물품을 선택하세요."
-            : "번호를 찾지 못했습니다. 라벨을 가까이에서 다시 찍거나 번호를 직접 검색하세요.",records);
+          showResult(file.name,reportReview(outcome),records,record => {
+            if (photo === progress.photo) progress.step("add","done",record.name + " · 직접 선택해 추가했습니다.");
+          });
         }
       } catch {
         review++;
+        progress.stop("사진을 읽지 못했습니다.");
         showResult(file.name,"사진을 읽지 못했습니다. JPG 또는 PNG로 다시 올리거나 번호를 직접 검색하세요.");
       }
     }
     status("photo-status","추가 " + added + "건 · 중복 " + duplicates + "건 · 확인 필요 " + review + "건",review ? "" : "success");
   } catch {
+    progress.stop("문자 인식 모듈을 불러오지 못했습니다. 인터넷 연결을 확인하세요.");
     status("photo-status","문자 인식 모듈을 불러오지 못했습니다. 인터넷 연결을 확인해 다시 시도하거나 번호를 직접 검색하세요.","error");
   } finally {
     setBusy(false);
