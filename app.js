@@ -92,9 +92,9 @@ function closeCamera() {
 }
 
 function cropCameraGuide(frame, videoBox, guideBox) {
-  const scale = Math.min(videoBox.width / frame.width,videoBox.height / frame.height);
+  const scale = Math.max(videoBox.width / frame.width,videoBox.height / frame.height);
   if (!scale) return null;
-  // object-fit: contain centers the image within the video element.
+  // object-fit: cover fills the video element and hides the overflow evenly on both sides.
   const imageLeft = videoBox.left + (videoBox.width - frame.width * scale) / 2;
   const imageTop = videoBox.top + (videoBox.height - frame.height * scale) / 2;
   const left = Math.max(0,Math.floor((guideBox.left - imageLeft) / scale));
@@ -119,8 +119,11 @@ async function captureLabel() {
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
     canvas.getContext("2d").drawImage(video,0,0);
-    const guide = cropCameraGuide(canvas,video.getBoundingClientRect(),$("camera-guide").getBoundingClientRect());
-    const photo = await new Promise(resolve => canvas.toBlob(resolve,"image/jpeg",0.92));
+    const videoBox = video.getBoundingClientRect();
+    const guide = cropCameraGuide(canvas,videoBox,$("camera-guide").getBoundingClientRect());
+    // Scan only what was on screen, so a label hidden outside the preview is never added.
+    const visible = cropCameraGuide(canvas,videoBox,videoBox) || canvas;
+    const photo = await new Promise(resolve => visible.toBlob(resolve,"image/jpeg",0.92));
     if (!photo) throw new Error("촬영 실패");
     await scan([new File([photo],"라벨 " + new Date().toLocaleTimeString("ko-KR"),{type:"image/jpeg"})],guide);
   } catch {

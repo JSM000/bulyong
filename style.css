@@ -62,7 +62,8 @@ footer{padding:18px 0;font-size:.875rem}
 .camera-panel,.adjust-panel{margin-top:12px}
 .camera-panel p,.adjust-panel p{font-size:.875rem;color:var(--muted);margin:8px 0}
 .viewfinder{position:relative;background:#10283b;border-radius:10px;overflow:hidden}
-.viewfinder video,.viewfinder canvas{display:block;width:100%;height:clamp(190px,38vh,380px);object-fit:contain}
+.viewfinder video,.viewfinder canvas{display:block;width:100%;height:clamp(190px,38vh,380px)}
+.viewfinder video{object-fit:cover}
 .viewfinder canvas{touch-action:none;cursor:grab}
 .viewfinder canvas:active{cursor:grabbing}
 .viewfinder span{position:absolute;inset:26% 8%;border:2px solid #fff;border-radius:8px;pointer-events:none}
