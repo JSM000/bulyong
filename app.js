@@ -6,6 +6,8 @@ const fields = {id:"물품고유번호", rfid:"RFID 관리번호", g2b:"G2B목�
 const storageKey = "inventory-label-roster-v1";
 const unsavedKey = "inventory-label-unsaved-v1";
 const rosterSheet = "불용처리 대상";
+const lensKey = "inventory-label-lens-v1";
+const appVersion = document.currentScript?.src.match(/v=(\d+)/)?.[1] || "";
 const defaultSource = "data/catalog.xlsx";  // Replace this file to update the built-in catalog.
 const rows = new Map();
 let catalog, busy = false, workerPromise, photoUrl;
@@ -49,6 +51,8 @@ function setBusy(value) {
 function updateCameraControls() {
   $("camera-open").disabled = busy || !catalog || openingCamera || Boolean(cameraStream);
   $("camera-file").disabled = busy || !catalog || openingCamera || Boolean(cameraStream);
+  $("camera-lens").hidden = lens.list.length < 2;
+  $("camera-lens").disabled = busy || capturing || openingCamera || !cameraStream;
   $("camera-shot").disabled = busy || capturing || !cameraStream || !$("camera-video").videoWidth;
   updateCaptureActions();
 }
@@ -60,37 +64,61 @@ function updateCaptureActions() {
 
 // Android names its lenses "camera 0, facing back", "camera 2, facing back", … The lowest number is the main one.
 // Asked only for a rear camera, Chrome may pick the ultra-wide, which is blurry up close.
-async function findMainCamera() {
-  const number = device => Number(device.label.match(/^camera2? (\d+), facing back$/i)?.[1] ?? NaN);
+const lens = {list:[],note:""};
+const lensNumber = device => Number(device.label.match(/^camera2? (\d+), facing back$/i)?.[1] ?? NaN);
+
+async function listLenses() {
   const devices = await navigator.mediaDevices.enumerateDevices?.().catch(() => []) || [];
-  return devices.filter(device => device.kind === "videoinput" && !Number.isNaN(number(device)))
-    .sort((a,b) => number(a) - number(b))[0] || null;
+  lens.list = devices.filter(device => device.kind === "videoinput" && /back|rear|후면/i.test(device.label))
+    .sort((a,b) => (lensNumber(a) || 0) - (lensNumber(b) || 0));
 }
 
-async function openRearStream() {
-  const open = source => navigator.mediaDevices.getUserMedia({audio:false,video:{...source,width:{ideal:2400},height:{ideal:1600}}});
-  const stop = stream => stream.getTracks().forEach(track => track.stop());
-  const anyRear = {facingMode:{ideal:"environment"}};
-  // Lens names are hidden until the camera has been allowed once.
-  const known = await findMainCamera();
-  if (known) {
-    try {
-      return await open({deviceId:{exact:known.deviceId}});
-    } catch { /* Use whichever rear camera opens. */ }
-    return open(anyRear);
-  }
-  const stream = await open(anyRear);
-  const main = await findMainCamera();
-  if (!main || main.label === stream.getVideoTracks()[0].label) return stream;
-  stop(stream);  // Phones open one rear lens at a time.
+function preferredLens() {
+  let saved = null;
   try {
-    return await open({deviceId:{exact:main.deviceId}});
-  } catch {
-    return open(anyRear);
-  }
+    saved = localStorage.getItem(lensKey);
+  } catch { /* The main lens is used instead. */ }
+  return lens.list.find(device => device.label === saved) || lens.list.find(device => !Number.isNaN(lensNumber(device)));
 }
 
-async function openCamera() {
+// "wanted" is a lens the user chose; otherwise the remembered or main one is opened.
+async function openRearStream(wanted = null) {
+  const open = source => navigator.mediaDevices.getUserMedia({audio:false,video:{...source,width:{ideal:2400},height:{ideal:1600}}});
+  const anyRear = {facingMode:{ideal:"environment"}};
+  lens.note = "";
+  // A phone needs a moment to release one lens before it opens another.
+  const openLens = async device => {
+    for (const delay of [0,300,900]) {
+      if (delay) await wait(delay);
+      try {
+        return await open({deviceId:{exact:device.deviceId}});
+      } catch (error) {
+        lens.note = device.label + " 열기 실패 (" + error.name + ")";
+      }
+    }
+    return null;
+  };
+  // Lens names are hidden until the camera has been allowed once.
+  await listLenses();
+  const known = wanted || preferredLens();
+  if (known) return await openLens(known) || open(anyRear);
+  const stream = await open(anyRear);
+  await listLenses();
+  const main = preferredLens();
+  if (!main || main.label === stream.getVideoTracks()[0].label) return stream;
+  stream.getTracks().forEach(track => track.stop());
+  return await openLens(main) || open(anyRear);
+}
+
+function switchLens() {
+  if (busy || capturing || !cameraStream || lens.list.length < 2) return;
+  const current = lens.list.findIndex(device => device.label === cameraStream.getVideoTracks()[0].label);
+  const next = lens.list[(current + 1) % lens.list.length];
+  closeCamera();
+  openCamera(next);
+}
+
+async function openCamera(wanted = null) {
   if (busy || !catalog || cameraStream || openingCamera) return;
   if (!navigator.mediaDevices?.getUserMedia) {
     $("camera-file").click();
@@ -103,7 +131,7 @@ async function openCamera() {
   updateCameraControls();
   status("photo-status","카메라를 여는 중…");
   try {
-    const stream = await openRearStream();
+    const stream = await openRearStream(wanted);
     if (request !== cameraRequest) {
       stream.getTracks().forEach(track => track.stop());
       return;
@@ -112,7 +140,13 @@ async function openCamera() {
     $("camera-video").srcObject = stream;
     await $("camera-video").play();
     tuneCamera(stream.getVideoTracks()[0]);
-    if (request === cameraRequest) status("photo-status","");
+    if (request !== cameraRequest) return;
+    if (wanted && stream.getVideoTracks()[0].label === wanted.label) {
+      try {
+        localStorage.setItem(lensKey,wanted.label);
+      } catch { /* The choice lasts until the page is closed. */ }
+    }
+    status("photo-status",wanted && lens.note ? "이 렌즈는 열 수 없습니다." : "");
   } catch {
     if (request !== cameraRequest) return;
     closeCamera();
@@ -154,7 +188,8 @@ async function tuneCamera(track) {
 // Shown under "자세히": which lens the browser picked and whether it can focus.
 function describeCamera(track) {
   const {zoom,focusMode} = track.getSettings?.() || {};
-  return [track.label,focusMode && "초점 " + focusMode,zoom && "확대 " + zoom].filter(Boolean).join(" · ");
+  return [track.label,focusMode && "초점 " + focusMode,zoom && "확대 " + zoom,
+    lens.list.length && "렌즈 목록: " + lens.list.map(device => device.label).join(" / "),lens.note,"앱 v" + appVersion].filter(Boolean).join(" · ");
 }
 
 // A still photo is sharper than a video frame, but not every browser can take one, and some never answer.
@@ -1433,7 +1468,8 @@ $("camera-file").addEventListener("change",event => {
   event.target.value = "";
   scan(files);
 });
-$("camera-open").addEventListener("click",openCamera);
+$("camera-open").addEventListener("click",() => openCamera());
+$("camera-lens").addEventListener("click",switchLens);
 $("camera-close").addEventListener("click",closeCamera);
 $("camera-shot").addEventListener("click",captureLabel);
 $("scan-stop").addEventListener("click",() => currentRun?.stop());

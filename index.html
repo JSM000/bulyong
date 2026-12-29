@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="style.css?v=8">
   <script defer src="vendor/xlsx.js"></script>
   <script defer src="label-region.js"></script>
-  <script defer src="app.js?v=16"></script>
+  <script defer src="app.js?v=17"></script>
 </head>
 <body>
   <header><h1>물품 라벨 스캔</h1></header>
@@ -24,6 +24,7 @@
         <p class="hint">라벨을 안내선에 맞추고 글자가 또렷할 때 찍으세요.</p>
         <div class="actions">
           <button type="button" class="primary" id="camera-shot" disabled>촬영</button>
+          <button type="button" id="camera-lens" hidden>렌즈 바꾸기</button>
           <button type="button" id="camera-close">닫기</button>
         </div>
       </div>
