@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="라벨 사진에서 물품번호를 읽고, 원본 엑셀에서 찾아 새 명단을 만듭니다.">
   <title>물품 라벨 스캔</title>
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
   <script defer src="vendor/xlsx.js"></script>
   <script defer src="label-region.js"></script>
-  <script defer src="app.js?v=13"></script>
+  <script defer src="app.js?v=14"></script>
 </head>
 <body>
   <header><h1>물품 라벨 스캔</h1></header>
@@ -38,7 +38,10 @@
         </div>
       </div>
       <ol id="progress" aria-label="인식 단계" hidden></ol>
-      <p class="status" id="photo-status" role="status">원본 엑셀을 불러오는 중…</p>
+      <div class="status-row">
+        <p class="status" id="photo-status" role="status">원본 엑셀을 불러오는 중…</p>
+        <button type="button" id="scan-stop" hidden>멈추기</button>
+      </div>
       <details id="progress-log" hidden>
         <summary>자세히</summary>
         <img id="preview" alt="인식한 사진" hidden>

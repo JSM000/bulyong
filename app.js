@@ -380,8 +380,10 @@ async function scanAdjusted(useGuide) {
   const file = adjust.queue.shift();
   const guide = useGuide ? cropAdjustGuide() : null;
   releaseAdjustImage();
-  await scan([file],guide);
-  if (!$("adjust-panel").hidden) showNextAdjust();
+  const finished = await scan([file],guide);
+  if ($("adjust-panel").hidden) return;
+  if (!finished) adjust.queue.unshift(file);  // A stopped photo comes back so it can be lined up again.
+  showNextAdjust();
 }
 
 function bindAdjustGestures() {
@@ -742,9 +744,28 @@ function rotated(source, angle) {
   return canvas;
 }
 
+// One recognition run. Stopping frees the screen at once; an OCR call already under way
+// finishes in the background and its result is ignored.
+let currentRun = null;
+function startRun() {
+  let reject;
+  const stopped = new Promise((_,fail) => { reject = fail; });
+  stopped.catch(() => { /* Nobody may be waiting when the run is stopped. */ });
+  const run = {
+    stopped:false,
+    stop() {
+      run.stopped = true;
+      reject(new Error("멈춤"));
+    },
+    // Runs one piece of work unless the run is stopped before or during it.
+    wait:work => run.stopped ? stopped : Promise.race([stopped,work()])
+  };
+  return run;
+}
+
 const stepNames = {prepare:"준비",label:"라벨",ocr:"번호",match:"엑셀",add:"추가"};
 const runningTexts = {prepare:"인식 준비 중…",label:"라벨 찾는 중…",ocr:"번호 읽는 중…"};
-const stepStates = {wait:["","대기"],running:["","진행 중"],done:["✓","성공"],same:["✓","이미 있음"],warn:["!","확인 필요"],fail:["✕","실패"],skip:["–","건너뜀"],none:["–","못 찾음"]};
+const stepStates = {wait:["","대기"],running:["","진행 중"],done:["✓","성공"],same:["✓","이미 있음"],warn:["!","확인 필요"],fail:["✕","실패"],skip:["–","건너뜀"],none:["–","못 찾음"],stop:["–","멈춤"]};
 const kindNames = {id:"고유번호",rfid:"RFID",g2b:"G2B"};
 
 const progress = {
@@ -794,14 +815,14 @@ const progress = {
     $("progress-attempts").append(item);
   },
   // Whatever was under way failed; the steps after it never ran.
-  stop(detail) {
+  stop(detail, state = "fail") {
     let failed = false;
     for (const key of Object.keys(stepNames)) {
-      const state = $("step-" + key).classList;
-      if (state.contains("running") && !failed) {
+      const current = $("step-" + key).classList;
+      if (current.contains("running") && !failed) {
         failed = true;
-        this.step(key,"fail",detail);
-      } else if (state.contains("running") || state.contains("wait")) this.step(key,"skip");
+        this.step(key,state,detail);
+      } else if (current.contains("running") || current.contains("wait")) this.step(key,"skip");
     }
   }
 };
@@ -860,7 +881,7 @@ function reportReview({records,read,exact,near}) {
   return "맞는 물품을 선택하세요.";
 }
 
-async function readPhoto(file, worker, indexes, guide) {
+async function readPhoto(file, worker, indexes, guide, run) {
   const read = {id:new Set(),rfid:new Set(),g2b:new Set()};
   let attempts = 0;
   const rank = new Map();  // record -> 0 exact, 1 one digit away, 2 same G2B number
@@ -883,7 +904,7 @@ async function readPhoto(file, worker, indexes, guide) {
   };
   const recognize = async (input, method) => {
     progress.step("ocr","running",++attempts + "번째 시도 · " + method);
-    const {data} = await worker.recognize(input);
+    const {data} = await run.wait(() => worker.recognize(input));
     const attempt = identify(data.text,indexes);
     for (const kind of Object.keys(read)) for (const key of attempt.read[kind]) read[kind].add(key);
     const accepted = judge(attempt);
@@ -893,7 +914,7 @@ async function readPhoto(file, worker, indexes, guide) {
   const readDetectedLabels = async (source, place) => {
     let labels;
     progress.step("label","running",place + "에서 찾는 중");
-    await nextPaint();
+    await run.wait(nextPaint);
     try {
       labels = typeof labelRegion === "undefined" ? [] : labelRegion.detect(source);
     } catch {
@@ -926,6 +947,7 @@ async function readPhoto(file, worker, indexes, guide) {
   if (!guideLabels) progress.step("label","running","사진을 여는 중");
   const image = await decodePhoto(file);
   try {
+    await run.wait(nextPaint);
     // The photo was framed by the guide: when labels were already found and read there, looking for them again repeats the work.
     if (!guideLabels) {
       const detected = await readDetectedLabels(image,"사진 전체");
@@ -947,7 +969,9 @@ async function readPhoto(file, worker, indexes, guide) {
 
 async function scan(files, guide = null, source = "") {
   if (!catalog || busy || !files.length) return;
+  const run = currentRun = startRun();
   setBusy(true);
+  $("scan-stop").hidden = false;
   const many = files.length > 1;
   // A gallery batch arrives one photo at a time; its failures must outlive the next photo's message.
   const listFailures = many || adjust.total > 1;
@@ -956,7 +980,7 @@ async function scan(files, guide = null, source = "") {
     const prefix = index => many ? (index + 1) + " / " + files.length + " · " : "";
     progress.start(prefix(0));
     progress.step("prepare","running");
-    const worker = await getWorker();
+    const worker = await run.wait(getWorker);
     for (const [index,file] of files.entries()) {
       const photo = index ? progress.start(prefix(index)) : progress.photo;
       progress.step("prepare","done",source);
@@ -965,7 +989,7 @@ async function scan(files, guide = null, source = "") {
       $("preview").src = photoUrl;
       $("preview").hidden = false;
       try {
-        const outcome = await readPhoto(file,worker,catalog.indexes,index === 0 ? guide : null);
+        const outcome = await readPhoto(file,worker,catalog.indexes,index === 0 ? guide : null,run);
         const {records,auto} = outcome;
         if (auto) {
           const record = records[0];
@@ -985,7 +1009,8 @@ async function scan(files, guide = null, source = "") {
             status("photo-status","추가됨 · " + record.name + " · " + record.id,"success");
           });
         }
-      } catch {
+      } catch (error) {
+        if (run.stopped) throw error;
         review++;
         message = "사진을 읽지 못했습니다. JPG나 PNG로 올려 주세요.";
         tone = "error";
@@ -996,11 +1021,19 @@ async function scan(files, guide = null, source = "") {
     if (many) status("photo-status","추가 " + added + " · 중복 " + duplicates + " · 확인 필요 " + review,review ? "" : "success");
     else status("photo-status",message,tone);
   } catch {
-    progress.stop("문자 인식 모듈을 불러오지 못했습니다.");
-    status("photo-status","인식 준비에 실패했습니다. 인터넷 연결을 확인하세요.","error");
+    if (run.stopped) {
+      progress.stop("","stop");
+      status("photo-status","멈췄습니다." + (added ? " " + added + "건은 이미 추가됐습니다." : ""));
+    } else {
+      progress.stop("문자 인식 모듈을 불러오지 못했습니다.");
+      status("photo-status","인식 준비에 실패했습니다. 인터넷 연결을 확인하세요.","error");
+    }
   } finally {
+    currentRun = null;
+    $("scan-stop").hidden = true;
     setBusy(false);
   }
+  return !run.stopped;
 }
 
 function rosterWorkbook() {
@@ -1225,6 +1258,7 @@ $("camera-file").addEventListener("change",event => {
 $("camera-open").addEventListener("click",openCamera);
 $("camera-close").addEventListener("click",closeCamera);
 $("camera-shot").addEventListener("click",captureLabel);
+$("scan-stop").addEventListener("click",() => currentRun?.stop());
 $("camera-video").addEventListener("loadedmetadata",updateCameraControls);
 $("adjust-scan").addEventListener("click",() => scanAdjusted(true));
 $("adjust-skip").addEventListener("click",() => scanAdjusted(false));

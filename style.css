@@ -20,6 +20,9 @@ button:disabled,.file-button:has(:disabled){cursor:default;opacity:.48}
 .status:empty{margin:0}
 .status.error{color:var(--error)}
 .status.success{color:var(--primary)}
+.status-row{display:flex;align-items:center;gap:12px}
+.status-row .status{flex:1;min-width:0}
+.status-row button{margin-top:12px}
 .sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
 
 .capture{display:grid;grid-template-columns:1fr 1fr;gap:8px}
