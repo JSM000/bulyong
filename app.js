@@ -58,6 +58,38 @@ function updateCaptureActions() {
   $("capture-actions").hidden = !$("camera-panel").hidden || !$("adjust-panel").hidden;
 }
 
+// Android names its lenses "camera 0, facing back", "camera 2, facing back", … The lowest number is the main one.
+// Asked only for a rear camera, Chrome may pick the ultra-wide, which is blurry up close.
+async function findMainCamera() {
+  const number = device => Number(device.label.match(/^camera2? (\d+), facing back$/i)?.[1] ?? NaN);
+  const devices = await navigator.mediaDevices.enumerateDevices?.().catch(() => []) || [];
+  return devices.filter(device => device.kind === "videoinput" && !Number.isNaN(number(device)))
+    .sort((a,b) => number(a) - number(b))[0] || null;
+}
+
+async function openRearStream() {
+  const open = source => navigator.mediaDevices.getUserMedia({audio:false,video:{...source,width:{ideal:2400},height:{ideal:1600}}});
+  const stop = stream => stream.getTracks().forEach(track => track.stop());
+  const anyRear = {facingMode:{ideal:"environment"}};
+  // Lens names are hidden until the camera has been allowed once.
+  const known = await findMainCamera();
+  if (known) {
+    try {
+      return await open({deviceId:{exact:known.deviceId}});
+    } catch { /* Use whichever rear camera opens. */ }
+    return open(anyRear);
+  }
+  const stream = await open(anyRear);
+  const main = await findMainCamera();
+  if (!main || main.label === stream.getVideoTracks()[0].label) return stream;
+  stop(stream);  // Phones open one rear lens at a time.
+  try {
+    return await open({deviceId:{exact:main.deviceId}});
+  } catch {
+    return open(anyRear);
+  }
+}
+
 async function openCamera() {
   if (busy || !catalog || cameraStream || openingCamera) return;
   if (!navigator.mediaDevices?.getUserMedia) {
@@ -71,9 +103,7 @@ async function openCamera() {
   updateCameraControls();
   status("photo-status","카메라를 여는 중…");
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:2400},height:{ideal:1600}}
-    });
+    const stream = await openRearStream();
     if (request !== cameraRequest) {
       stream.getTracks().forEach(track => track.stop());
       return;
