@@ -5,91 +5,71 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="라벨 사진에서 물품번호를 읽고, 원본 엑셀에서 찾아 새 명단을 만듭니다.">
   <title>물품 라벨 스캔</title>
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
   <script defer src="vendor/xlsx.js"></script>
   <script defer src="label-region.js"></script>
-  <script defer src="app.js?v=12"></script>
+  <script defer src="app.js?v=13"></script>
 </head>
 <body>
-  <header><div class="bar"><span class="brand-icon" aria-hidden="true">▦</span> 물품관리 <span class="divider"></span> <span class="muted">라벨 스캔</span></div></header>
+  <header><h1>물품 라벨 스캔</h1></header>
   <main>
-    <div class="intro">
-      <h1>물품 라벨 스캔</h1>
-      <p>휴대폰으로 물품 라벨을 차례로 찍어 불용처리 대상 명단을 만드세요.</p>
-    </div>
-    <div class="workflow">
-      <section class="card" aria-labelledby="source-title">
-        <h2 id="source-title">원본 엑셀</h2>
-        <label class="picker" id="source-drop">
-          <input id="source" type="file" accept=".xlsx">
-          <span class="icon" aria-hidden="true">▤</span>
-          <strong>다른 엑셀로 바꾸기</strong><span>기본 원본 대신 쓸 .xlsx 파일을 선택하거나 끌어다 놓으세요</span>
-        </label>
-        <p class="status" id="source-status" role="status">기본 원본 엑셀을 불러오는 중…</p>
-      </section>
-      <section class="card" aria-labelledby="photo-title">
-        <h2 id="photo-title">라벨 사진</h2>
-        <div class="camera-actions">
-          <button class="primary" type="button" id="camera-open" disabled>후면 카메라 열기</button>
-          <label class="camera-native">기본 카메라로 찍기<input id="camera-file" type="file" accept="image/*" capture="environment" disabled></label>
+    <section class="card" aria-label="라벨 스캔">
+      <div class="capture" id="capture-actions">
+        <button class="primary" type="button" id="camera-open" disabled>라벨 촬영</button>
+        <label class="file-button">기본 카메라<input id="camera-file" type="file" accept="image/*" capture="environment" disabled></label>
+        <label class="file-button" id="photo-drop">갤러리<input id="photos" type="file" accept="image/*" multiple disabled></label>
+      </div>
+      <div id="camera-panel" hidden>
+        <div class="viewfinder"><video id="camera-video" autoplay muted playsinline aria-label="후면 카메라 미리보기"></video><span id="camera-guide" aria-hidden="true"></span></div>
+        <p class="hint">15~20cm 떨어져 번호 줄을 안내선에 맞추세요.</p>
+        <div class="actions">
+          <button type="button" class="primary" id="camera-shot" disabled>촬영</button>
+          <button type="button" id="camera-close">닫기</button>
         </div>
-        <div class="camera-panel" id="camera-panel" hidden>
-          <div class="viewfinder"><video id="camera-video" autoplay muted playsinline aria-label="후면 카메라 미리보기"></video><span id="camera-guide" aria-hidden="true"></span></div>
-          <p>라벨에서 15~20cm 떨어져 번호가 있는 줄을 흰 안내선 안에 맞추고, 글자가 또렷해지면 촬영하세요.</p>
-          <div class="camera-actions">
-            <button type="button" class="primary" id="camera-shot" disabled>촬영하고 추가</button>
-            <button type="button" id="camera-close">카메라 닫기</button>
-          </div>
+      </div>
+      <div id="adjust-panel" hidden>
+        <div class="viewfinder"><canvas id="adjust-canvas" tabindex="0" aria-label="라벨 사진 위치 조정. 화살표 키로 이동하고 +, - 키로 확대하거나 축소합니다."></canvas><span id="adjust-guide" aria-hidden="true"></span></div>
+        <p class="hint">사진을 끌거나 확대해 번호 줄을 안내선에 맞추세요.</p>
+        <div class="actions">
+          <button type="button" class="primary" id="adjust-scan" disabled>인식</button>
+          <button type="button" id="adjust-rotate" disabled>회전</button>
+          <button type="button" id="adjust-skip" disabled>그대로 인식</button>
+          <button type="button" id="adjust-cancel">취소</button>
         </div>
-        <div class="adjust-panel" id="adjust-panel" hidden>
-          <div class="viewfinder"><canvas id="adjust-canvas" tabindex="0" aria-label="라벨 사진 위치 조정. 화살표 키로 이동하고 +, - 키로 확대하거나 축소합니다."></canvas><span id="adjust-guide" aria-hidden="true"></span></div>
-          <p>사진을 끌어서 물품고유번호와 RFID가 있는 줄을 흰 안내선 안에 맞추세요. 두 손가락이나 마우스 휠로 확대할 수 있습니다.</p>
-          <div class="camera-actions">
-            <button type="button" class="primary" id="adjust-scan" disabled>이 위치로 인식</button>
-            <button type="button" id="adjust-rotate" disabled>90° 회전</button>
-            <button type="button" id="adjust-skip" disabled>맞추지 않고 인식</button>
-            <button type="button" id="adjust-cancel">취소</button>
-          </div>
-        </div>
-        <p class="status" id="photo-status" role="status">원본 엑셀을 불러오면 스캔할 수 있습니다.</p>
-        <section class="progress" id="progress" aria-label="인식 단계" hidden>
-          <p class="progress-name" id="progress-name"></p>
-          <ol id="progress-steps"></ol>
-          <details id="progress-log" hidden><summary></summary><ol></ol></details>
-        </section>
-        <label class="picker" id="photo-drop">
-          <input id="photos" type="file" accept="image/*" multiple disabled>
-          <img id="preview" alt="" hidden>
-          <span class="icon" aria-hidden="true">▣</span>
-          <strong>갤러리에서 선택</strong><span>사진을 안내선에 맞춘 뒤 인식합니다 · 여러 장 선택 가능</span>
-        </label>
-        <form id="lookup">
-          <label for="query">번호 직접 검색</label>
-          <div class="search"><input id="query" placeholder="물품고유번호, RFID 또는 G2B 목록번호" disabled required><button disabled>검색</button></div>
-        </form>
-        <div id="results"></div>
-      </section>
-    </div>
-    <section class="card roster" aria-labelledby="roster-title">
+      </div>
+      <ol id="progress" aria-label="인식 단계" hidden></ol>
+      <p class="status" id="photo-status" role="status">원본 엑셀을 불러오는 중…</p>
+      <details id="progress-log" hidden>
+        <summary>자세히</summary>
+        <img id="preview" alt="인식한 사진" hidden>
+        <ul id="progress-details"></ul>
+        <ol id="progress-attempts"></ol>
+      </details>
+      <div id="results"></div>
+      <form id="lookup">
+        <input id="query" aria-label="물품고유번호, RFID 또는 G2B 목록번호" placeholder="번호로 찾기" disabled required><button disabled>검색</button>
+      </form>
+    </section>
+    <section class="card" id="roster-card" aria-labelledby="roster-title">
       <div class="roster-head">
-        <div><h2 id="roster-title">불용처리 대상 명단 <span id="count">0</span></h2><p>대상 물품을 확인한 뒤 엑셀로 저장하세요.</p></div>
-        <div class="roster-actions">
-          <label class="camera-native" id="roster-drop">명단 불러오기<input id="roster-file" type="file" accept=".xlsx"></label>
-          <button type="button" id="auto-save" hidden>자동 저장 켜기</button>
-          <button class="primary" id="export" disabled>엑셀 다운로드</button>
-        </div>
+        <h2 id="roster-title">불용처리 명단 <span id="count">0</span></h2>
+        <button class="primary" id="export" hidden>엑셀 저장</button>
       </div>
       <p class="status" id="backup-status" role="status"></p>
+      <button type="button" id="auto-resume" hidden>자동 저장 다시 켜기</button>
       <p class="status" id="roster-status" role="status"></p>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>품명</th><th>물품고유번호</th><th>G2B 목록번호</th><th>설치장소</th><th>취득금액</th><th><span class="sr">삭제</span></th></tr></thead>
-          <tbody id="roster"></tbody>
-        </table>
-        <p id="empty" class="empty">추가된 물품이 없습니다.</p>
-      </div>
+      <table id="roster-table">
+        <thead><tr><th>품명</th><th>물품고유번호</th><th>G2B 목록번호</th><th>설치장소</th><th>취득금액</th><th><span class="sr">삭제</span></th></tr></thead>
+        <tbody id="roster"></tbody>
+      </table>
+      <p id="empty">추가된 물품이 없습니다.</p>
     </section>
-    <footer>사진과 엑셀은 브라우저에서 처리됩니다.</footer>
+    <details class="card" id="settings">
+      <summary>설정</summary>
+      <div class="setting" id="roster-drop"><span>저장한 명단 불러오기</span><label class="file-button">파일 선택<input id="roster-file" type="file" accept=".xlsx" aria-label="저장한 명단 불러오기"></label></div>
+      <div class="setting" id="auto-row" hidden><span>변경할 때마다 파일에 자동 저장</span><button type="button" id="auto-save">켜기</button></div>
+      <div class="setting" id="source-drop"><span>원본 엑셀<small class="status" id="source-status" role="status"></small></span><label class="file-button">바꾸기<input id="source" type="file" accept=".xlsx" aria-label="원본 엑셀 바꾸기"></label></div>
+    </details>
   </main>
 </body>
 </html>

@@ -50,6 +50,12 @@ function updateCameraControls() {
   $("camera-open").disabled = busy || !catalog || openingCamera || Boolean(cameraStream);
   $("camera-file").disabled = busy || !catalog || openingCamera || Boolean(cameraStream);
   $("camera-shot").disabled = busy || capturing || !cameraStream || !$("camera-video").videoWidth;
+  updateCaptureActions();
+}
+
+// One thing at a time: the start buttons give way to the open camera or photo.
+function updateCaptureActions() {
+  $("capture-actions").hidden = !$("camera-panel").hidden || !$("adjust-panel").hidden;
 }
 
 async function openCamera() {
@@ -76,11 +82,11 @@ async function openCamera() {
     $("camera-video").srcObject = stream;
     await $("camera-video").play();
     tuneCamera(stream.getVideoTracks()[0]);
-    if (request === cameraRequest) status("photo-status","촬영 후 인식이 끝나면 다음 물품을 이어서 찍을 수 있습니다.");
+    if (request === cameraRequest) status("photo-status","");
   } catch {
     if (request !== cameraRequest) return;
     closeCamera();
-    status("photo-status","카메라를 열 수 없습니다. 기본 카메라로 찍거나 갤러리에서 선택하세요.","error");
+    status("photo-status","카메라를 열 수 없습니다. 기본 카메라나 갤러리를 이용하세요.","error");
   } finally {
     if (request === cameraRequest) {
       openingCamera = false;
@@ -191,7 +197,7 @@ async function captureLabel() {
     frame.getContext("2d").drawImage(video,0,0);
     const still = await takeStill(track,frame.width / frame.height);
     if (!cameraStream) {
-      status("photo-status","카메라를 닫아 촬영을 취소했습니다.");
+      status("photo-status","촬영을 취소했습니다.");
       return;
     }
     const canvas = still || frame;
@@ -225,6 +231,7 @@ const adjust = {queue:[], total:0, image:null, request:0, x:0, y:0, scale:1, min
 
 function updateAdjustControls() {
   for (const id of ["adjust-scan","adjust-rotate","adjust-skip"]) $(id).disabled = busy || !adjust.image;
+  updateCaptureActions();
 }
 
 function canvasPoint(event) {
@@ -320,14 +327,17 @@ function releaseAdjustImage() {
 function closeAdjust() {
   ++adjust.request;
   adjust.queue = [];
+  adjust.total = 0;
   releaseAdjustImage();
   $("adjust-panel").hidden = true;
+  updateCaptureActions();
 }
 
 function startAdjust(files) {
   if (!catalog || busy || !files.length) return;
   closeCamera();
   closeAdjust();
+  for (const card of document.querySelectorAll("#results .candidate:not(:has(.options))")) card.remove();
   adjust.queue = [...files];
   adjust.total = files.length;
   showNextAdjust();
@@ -348,7 +358,7 @@ async function showNextAdjust() {
   } catch {
     if (request !== adjust.request) return;
     adjust.queue.shift();
-    showResult(file.name,"사진을 읽지 못했습니다. JPG 또는 PNG로 다시 올리거나 번호를 직접 검색하세요.");
+    showResult(file.name,"사진을 읽지 못했습니다. JPG나 PNG로 올려 주세요.");
     return showNextAdjust();
   }
   if (request !== adjust.request) {
@@ -360,8 +370,8 @@ async function showNextAdjust() {
   fitAdjust();
   drawAdjust();
   updateAdjustControls();
-  const position = adjust.total > 1 ? "사진 " + (adjust.total - adjust.queue.length + 1) + " / " + adjust.total + " · " : "";
-  status("photo-status",position + "번호가 있는 줄을 안내선에 맞춘 뒤 인식하세요.");
+  const position = adjust.total > 1 ? "사진 " + (adjust.total - adjust.queue.length + 1) + " / " + adjust.total : "";
+  status("photo-status",position);
   $("adjust-canvas").focus({preventScroll:true});
 }
 
@@ -471,8 +481,16 @@ function buildCatalog(workbook) {
   throw new Error("물품고유번호, RFID 관리번호, G2B목록번호 열이 있는 엑셀을 선택하세요.");
 }
 
+// Nothing works without the source, so point to the setting instead of leaving disabled buttons.
+function sourceFailed(message) {
+  status("source-status",message,"error");
+  if (catalog) return;
+  $("settings").open = true;
+  status("photo-status","원본 엑셀이 없습니다. 아래 설정에서 선택하세요.","error");
+}
+
 async function loadDefaultSource() {
-  status("source-status","기본 원본 엑셀을 불러오는 중…");
+  status("source-status","불러오는 중…");
   try {
     // no-cache revalidates, so a replaced catalog is picked up on the next visit.
     const response = await fetch(defaultSource,{cache:"no-cache"});
@@ -481,14 +499,14 @@ async function loadDefaultSource() {
     if (catalog || busy) return;  // The user already picked another file.
     await loadSource(file,true);
   } catch {
-    if (!catalog && !busy) status("source-status","기본 원본 엑셀을 불러오지 못했습니다. 파일을 직접 선택하세요.","error");
+    if (!catalog && !busy) sourceFailed("기본 원본 엑셀을 불러오지 못했습니다.");
   }
 }
 
 async function loadSource(file, builtIn = false) {
   if (!file || busy) return;
   setBusy(true);
-  status("source-status","원본 엑셀을 읽는 중…");
+  status("source-status","불러오는 중…");
   try {
     if (!globalThis.XLSX) throw new Error("엑셀 처리 모듈을 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침하세요.");
     if (!/\.xlsx$/i.test(file.name)) throw new Error(".xlsx 형식의 파일을 선택하세요.");
@@ -496,10 +514,10 @@ async function loadSource(file, builtIn = false) {
     // Start downloading OCR in the background so the first photo does not wait for it.
     getWorker().catch(() => { /* scan() retries and reports the failure. */ });
     $("results").replaceChildren();
-    status("source-status",(builtIn ? "기본 원본 " + catalog.name : file.name) + " · " + catalog.count.toLocaleString("ko-KR") + "건","success");
-    status("photo-status","사진을 선택하면 라벨의 번호를 읽습니다.");
+    status("source-status",(builtIn ? catalog.name : file.name) + " · " + catalog.count.toLocaleString("ko-KR") + "건");
+    status("photo-status","");
   } catch (error) {
-    status("source-status",error.message + (catalog ? " 이전 원본을 계속 사용합니다." : ""),"error");
+    sourceFailed(error.message + (catalog ? " 이전 원본을 계속 사용합니다." : ""));
   } finally {
     setBusy(false);
   }
@@ -568,7 +586,7 @@ function persist(changes = 1) {
   try {
     localStorage.setItem(storageKey,JSON.stringify([...rows.values()]));
   } catch {
-    status("photo-status","브라우저 저장 공간이 부족하거나 제한되어 있습니다. 작업을 마치기 전에 엑셀을 다운로드하세요.","error");
+    status("photo-status","브라우저에 저장하지 못했습니다. 끝내기 전에 엑셀을 저장하세요.","error");
   }
   setUnsaved(unsaved + changes);
   autoSave();
@@ -585,18 +603,12 @@ function add(record) {
 function renderRoster() {
   $("count").textContent = rows.size.toLocaleString("ko-KR");
   $("empty").hidden = rows.size > 0;
-  $("export").disabled = rows.size === 0;
+  $("export").hidden = $("roster-table").hidden = rows.size === 0;
   const fragment = document.createDocumentFragment();
   for (const record of rows.values()) {
     const tr = document.createElement("tr");
     const amount = typeof record.price === "number" ? record.price.toLocaleString("ko-KR") + "원" : record.price;
-    const entries = [["품명",record.name],["물품고유번호",record.id],["G2B 목록번호",record.g2b],
-      ["설치장소",record.location],["취득금액",amount]];
-    for (const [label,value] of entries) {
-      const cell = tr.insertCell();
-      cell.dataset.label = label;
-      cell.textContent = value ?? "—";
-    }
+    for (const value of [record.name,record.id,record.g2b,record.location,amount]) tr.insertCell().textContent = value ?? "";
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "삭제";
@@ -616,8 +628,11 @@ function showResult(label, message, records = [], onAdd = null) {
   const section = document.createElement("div");
   section.className = "candidate";
   const caption = document.createElement("p");
-  caption.textContent = label + " · " + message;
+  caption.textContent = [label,message].filter(Boolean).join(" · ");
   section.append(caption);
+  const options = document.createElement("div");
+  options.className = "options";
+  if (records.length) section.append(options);
   for (const record of records) {
     const option = document.createElement("div");
     option.className = "option";
@@ -630,9 +645,15 @@ function showResult(label, message, records = [], onAdd = null) {
       button.textContent = button.disabled ? "추가됨" : "추가";
     };
     update();
-    button.addEventListener("click",() => { add(record); update(); onAdd?.(record); });
+    button.addEventListener("click",() => {
+      add(record);
+      update();
+      if (!onAdd) return;
+      section.remove();  // One photo is one item, so its question is settled.
+      onAdd(record);
+    });
     option.append(info,button);
-    section.append(option);
+    options.append(option);
   }
   $("results").prepend(section);
 }
@@ -642,7 +663,9 @@ $("lookup").addEventListener("submit",event => {
   const query = normalize($("query").value);
   const {indexes} = catalog;
   const matches = indexes.id.get(query) || indexes.rfid.get(query) || indexes.g2b.get(query) || [];
-  showResult("직접 검색", matches.length ? matches.length + "건 · 추가할 물품을 선택하세요." : "일치하는 물품이 없습니다.", matches);
+  $("lookup-result")?.remove();
+  showResult($("query").value.trim(), matches.length ? matches.length + "건" : "일치하는 물품이 없습니다.", matches);
+  $("results").firstChild.id = "lookup-result";
 });
 
 async function getWorker() {
@@ -719,50 +742,56 @@ function rotated(source, angle) {
   return canvas;
 }
 
-const stepNames = {prepare:"인식 준비",label:"라벨 찾기",ocr:"번호 읽기 (OCR)",match:"엑셀 대조",add:"명단 추가"};
-const stepStates = {wait:["","대기"],running:["","진행 중"],done:["✓","성공"],same:["✓","이미 있음"],warn:["!","확인 필요"],fail:["✕","실패"],skip:["–","건너뜀"]};
+const stepNames = {prepare:"준비",label:"라벨",ocr:"번호",match:"엑셀",add:"추가"};
+const runningTexts = {prepare:"인식 준비 중…",label:"라벨 찾는 중…",ocr:"번호 읽는 중…"};
+const stepStates = {wait:["","대기"],running:["","진행 중"],done:["✓","성공"],same:["✓","이미 있음"],warn:["!","확인 필요"],fail:["✕","실패"],skip:["–","건너뜀"],none:["–","못 찾음"]};
 const kindNames = {id:"고유번호",rfid:"RFID",g2b:"G2B"};
 
 const progress = {
   photo:0,
-  start(name) {
+  prefix:"",
+  start(prefix = "") {
     this.photo++;
-    $("progress").hidden = false;
-    $("progress-name").textContent = name;
-    $("progress-steps").replaceChildren(...Object.entries(stepNames).map(([key,label]) => {
+    this.prefix = prefix;
+    $("progress").replaceChildren(...Object.entries(stepNames).map(([key,label]) => {
       const item = document.createElement("li");
       item.id = "step-" + key;
-      const mark = document.createElement("span"), title = document.createElement("strong");
-      const state = document.createElement("span"), detail = document.createElement("p");
+      const mark = document.createElement("span"), title = document.createElement("span"), state = document.createElement("span");
       mark.className = "step-mark";
       mark.setAttribute("aria-hidden","true");
       title.textContent = label;
-      state.className = "step-state";
-      detail.className = "step-detail";
-      item.append(mark,title,state,detail);
+      state.className = "sr";
+      item.append(mark,title,state);
       return item;
     }));
+    $("progress-details").replaceChildren();
+    $("progress-attempts").replaceChildren();
+    $("progress-log").hidden = $("progress").hidden = false;
     for (const key of Object.keys(stepNames)) this.step(key,"wait");
-    $("progress-log").hidden = true;
-    $("progress-log").querySelector("ol").replaceChildren();
-    $("progress").scrollIntoView({block:"nearest"});
     return this.photo;
   },
+  // The row shows only the outcome of each step; the reason goes under "자세히".
   step(key, state, detail = "") {
     const item = $("step-" + key), [mark,text] = stepStates[state];
     item.className = "step " + state;
     item.querySelector(".step-mark").textContent = mark;
-    item.querySelector(".step-state").textContent = text;
-    item.querySelector(".step-detail").textContent = detail;
-    item.querySelector(".step-detail").hidden = !detail;
+    item.querySelector(".sr").textContent = text;
+    let line = $("detail-" + key);
+    if (detail && state !== "running") {
+      if (!line) {
+        line = document.createElement("li");
+        line.id = "detail-" + key;
+        $("progress-details").append(line);
+      }
+      line.textContent = stepNames[key] + ": " + detail;
+    } else line?.remove();
+    const message = this.prefix + runningTexts[key];
+    if (state === "running" && $("photo-status").textContent !== message) status("photo-status",message);
   },
   attempt(text) {
-    const log = $("progress-log"), item = document.createElement("li");
-    const list = log.querySelector("ol");
-    item.textContent = (list.children.length + 1) + ". " + text;
-    list.append(item);
-    log.hidden = false;
-    log.querySelector("summary").textContent = "시도별 기록 " + list.children.length + "회";
+    const item = document.createElement("li");
+    item.textContent = text;
+    $("progress-attempts").append(item);
   },
   // Whatever was under way failed; the steps after it never ran.
   stop(detail) {
@@ -813,23 +842,22 @@ function reportMatch(record, attempt) {
 function reportReview({records,read,exact,near}) {
   const readAny = read.id.length || read.rfid.length || read.g2b.length;
   if (!readAny) {
-    progress.step("ocr","fail","번호를 하나도 읽지 못했습니다. 사진이 흐리면 15~20cm 떨어져서 다시 찍어 보세요.");
+    progress.step("ocr","fail","번호를 읽지 못했습니다.");
     progress.step("match","skip");
     progress.step("add","skip");
-    return "번호를 읽지 못했습니다. 초점을 맞춰 다시 찍거나 번호를 직접 검색하세요.";
+    return "번호를 읽지 못했습니다. 15~20cm 떨어져 다시 찍어 보세요.";
   }
   progress.step("ocr",read.id.length || read.rfid.length ? "done" : "warn",describeRead(read));
   if (!records.length) {
     progress.step("match","fail","읽은 번호가 엑셀에 없습니다.");
     progress.step("add","skip");
-    return "읽은 번호가 엑셀에 없습니다 (" + describeRead(read,Object.keys(kindNames).filter(kind => read[kind].length))
-      + "). 다시 찍거나 번호를 직접 검색하세요.";
+    return "엑셀에 없는 번호입니다. " + describeRead(read,Object.keys(kindNames).filter(kind => read[kind].length));
   }
   if (exact.length) progress.step("match","warn","읽은 번호들이 서로 다른 물품을 가리킵니다.");
   else if (near.length) progress.step("match","fail","읽은 번호가 엑셀에 없습니다. 한 자리만 다른 물품이 " + near.length + "건 있습니다.");
   else progress.step("match","warn","G2B 번호만 일치합니다. 같은 번호의 물품이 " + records.length + "건 있습니다.");
-  progress.step("add","warn","아래 목록에서 물품을 직접 선택하세요.");
-  return records.length + "건 발견 · 추가할 물품을 선택하세요.";
+  progress.step("add","warn","직접 선택해야 합니다.");
+  return "맞는 물품을 선택하세요.";
 }
 
 async function readPhoto(file, worker, indexes, guide) {
@@ -873,7 +901,7 @@ async function readPhoto(file, worker, indexes, guide) {
       labels = [];
     }
     if (labels.length) progress.step("label","done",place + "에서 라벨로 보이는 영역 " + labels.length + "개를 찾았습니다.");
-    else progress.step("label","warn",place + "에서 찾지 못해 이미지를 그대로 읽습니다.");
+    else progress.step("label","none",place + "에서 찾지 못해 이미지를 그대로 읽습니다.");
     for (const [index,label] of labels.entries()) {
       const name = "찾은 라벨 " + (index + 1);
       // Small, far-away labels are enlarged so capitals come out roughly 30px tall.
@@ -881,9 +909,9 @@ async function readPhoto(file, worker, indexes, guide) {
       const clean = enhance(label,scale);
       // Rectified labels are always landscape, so the only unknown is upside down.
       const upright = await recognize(clean,name);
-      if (upright) return {found:labels.length,hit:{...upright,rectified:true}};
+      if (upright) return {found:labels.length,hit:upright};
       const flipped = await recognize(rotated(clean,180),name + " 뒤집기");
-      if (flipped) return {found:labels.length,hit:{...flipped,rectified:true}};
+      if (flipped) return {found:labels.length,hit:flipped};
     }
     return {found:labels.length};
   };
@@ -920,47 +948,56 @@ async function readPhoto(file, worker, indexes, guide) {
 async function scan(files, guide = null, source = "") {
   if (!catalog || busy || !files.length) return;
   setBusy(true);
-  let added = 0, duplicates = 0, review = 0;
+  const many = files.length > 1;
+  // A gallery batch arrives one photo at a time; its failures must outlive the next photo's message.
+  const listFailures = many || adjust.total > 1;
+  let added = 0, duplicates = 0, review = 0, message = "", tone = "";
   try {
-    status("photo-status","문자 인식 모듈을 준비하는 중… 첫 실행은 시간이 걸릴 수 있습니다.");
-    progress.start(files[0].name);
-    progress.step("prepare","running","문자 인식 모듈을 불러오는 중");
+    const prefix = index => many ? (index + 1) + " / " + files.length + " · " : "";
+    progress.start(prefix(0));
+    progress.step("prepare","running");
     const worker = await getWorker();
     for (const [index,file] of files.entries()) {
-      const photo = index ? progress.start(file.name) : progress.photo;
+      const photo = index ? progress.start(prefix(index)) : progress.photo;
       progress.step("prepare","done",source);
-      status("photo-status","사진 인식 중 · " + (index + 1) + " / " + files.length + " · " + file.name);
       if (photoUrl) URL.revokeObjectURL(photoUrl);
       photoUrl = URL.createObjectURL(file);
       $("preview").src = photoUrl;
       $("preview").hidden = false;
       try {
         const outcome = await readPhoto(file,worker,catalog.indexes,index === 0 ? guide : null);
-        const {records,auto,rectified} = outcome;
+        const {records,auto} = outcome;
         if (auto) {
           const record = records[0];
           reportMatch(record,outcome);
           const isNew = add(record);
-          progress.step("add",isNew ? "done" : "same",isNew ? "" : "이미 명단에 있는 물품이라 다시 추가하지 않았습니다.");
+          progress.step("add",isNew ? "done" : "same",isNew ? "" : "이미 명단에 있습니다.");
           if (isNew) added++; else duplicates++;
-          showResult(file.name,(isNew ? "추가됨" : "이미 추가됨") + " · " + record.name + " · " + record.id
-            + (rectified ? " · 라벨 자동 보정" : ""));
+          message = (isNew ? "추가됨 · " : "이미 있음 · ") + record.name + " · " + record.id;
+          tone = "success";
         } else {
           review++;
-          showResult(file.name,reportReview(outcome),records,record => {
-            if (photo === progress.photo) progress.step("add","done",record.name + " · 직접 선택해 추가했습니다.");
+          message = reportReview(outcome);
+          tone = records.length ? "" : "error";
+          if (records.length || listFailures) showResult(file.name,records.length ? "" : message,records,record => {
+            if (photo !== progress.photo) return;
+            progress.step("add","done",record.name);
+            status("photo-status","추가됨 · " + record.name + " · " + record.id,"success");
           });
         }
       } catch {
         review++;
+        message = "사진을 읽지 못했습니다. JPG나 PNG로 올려 주세요.";
+        tone = "error";
         progress.stop("사진을 읽지 못했습니다.");
-        showResult(file.name,"사진을 읽지 못했습니다. JPG 또는 PNG로 다시 올리거나 번호를 직접 검색하세요.");
+        if (listFailures) showResult(file.name,message);
       }
     }
-    status("photo-status","추가 " + added + "건 · 중복 " + duplicates + "건 · 확인 필요 " + review + "건",review ? "" : "success");
+    if (many) status("photo-status","추가 " + added + " · 중복 " + duplicates + " · 확인 필요 " + review,review ? "" : "success");
+    else status("photo-status",message,tone);
   } catch {
-    progress.stop("문자 인식 모듈을 불러오지 못했습니다. 인터넷 연결을 확인하세요.");
-    status("photo-status","문자 인식 모듈을 불러오지 못했습니다. 인터넷 연결을 확인해 다시 시도하거나 번호를 직접 검색하세요.","error");
+    progress.stop("문자 인식 모듈을 불러오지 못했습니다.");
+    status("photo-status","인식 준비에 실패했습니다. 인터넷 연결을 확인하세요.","error");
   } finally {
     setBusy(false);
   }
@@ -1029,10 +1066,11 @@ async function loadRoster(file) {
   try {
     const {added,same} = await importRoster(file);
     if (added) persist(added);
-    status("roster-status",file.name + " · " + added + "건 추가 · " + same + "건은 이미 있음","success");
+    status("roster-status",added + "건 불러옴" + (same ? " · " + same + "건은 이미 있음" : ""),"success");
   } catch (error) {
     status("roster-status",error.message,"error");
   }
+  $("roster-card").scrollIntoView({block:"nearest"});
 }
 
 // Auto save: the browser remembers one file the user chose and rewrites it after every change.
@@ -1055,18 +1093,16 @@ function handleStore(mode, action) {
 }
 
 function renderBackup() {
-  const button = $("auto-save");
-  button.hidden = !canAutoSave;
-  button.textContent = auto.on ? "자동 저장 끄기" : auto.handle ? "자동 저장 다시 켜기" : "자동 저장 켜기";
+  const button = $("auto-save"), paused = Boolean(auto.handle) && !auto.on;
+  const pending = unsaved ? "저장 안 된 변경 " + unsaved + "건" : "";
+  $("auto-row").hidden = !canAutoSave;
+  button.textContent = auto.on ? "끄기" : "켜기";
+  button.setAttribute("aria-label","자동 저장 " + button.textContent);
+  $("auto-resume").hidden = !paused;
   if (auto.on) {
-    status("backup-status",auto.writing || unsaved || !auto.savedAt ? "자동 저장 켜짐 · " + auto.handle.name
-      : "자동 저장됨 · " + auto.handle.name + " · " + auto.savedAt.toLocaleTimeString("ko-KR"),"success");
-  } else if (auto.handle) {
-    status("backup-status","자동 저장이 멈춰 있습니다. \"자동 저장 다시 켜기\"를 눌러 주세요."
-      + (unsaved ? " 파일에 없는 변경 " + unsaved + "건" : ""),"error");
-  } else {
-    status("backup-status",unsaved ? "아직 파일로 저장하지 않은 변경 " + unsaved + "건" : "");
-  }
+    status("backup-status",auto.writing || unsaved || !auto.savedAt ? "자동 저장 중…"
+      : "자동 저장됨 " + auto.savedAt.toLocaleTimeString("ko-KR",{hour:"numeric",minute:"2-digit"}));
+  } else status("backup-status",paused ? "자동 저장이 멈췄습니다." + (pending && " " + pending) : pending,paused ? "error" : "");
 }
 
 async function autoSave() {
@@ -1092,8 +1128,8 @@ async function autoSave() {
     auto.on = false;
     if (error.name === "NotFoundError") {
       await forgetAutoFile();
-      status("roster-status","자동 저장 파일이 없어졌습니다. 자동 저장을 다시 켜서 새 파일을 만드세요.","error");
-    } else status("roster-status","자동 저장하지 못했습니다. 엑셀을 다운로드해 두세요.","error");
+      status("roster-status","자동 저장 파일이 없어졌습니다. 설정에서 다시 켜세요.","error");
+    } else status("roster-status","파일에 쓰지 못했습니다. 엑셀을 저장해 두세요.","error");
   } finally {
     auto.writing = false;
     renderBackup();
@@ -1113,7 +1149,7 @@ async function startAutoSave() {
     const file = await auto.handle.getFile();
     if (file.size) {
       const {added} = await importRoster(file);
-      if (added) status("roster-status","자동 저장 파일에서 명단 " + added + "건을 복원했습니다.","success");
+      if (added) status("roster-status","파일에서 " + added + "건을 복원했습니다.","success");
     }
     rosterMissing = false;
   }
@@ -1122,12 +1158,11 @@ async function startAutoSave() {
 }
 
 async function toggleAutoSave() {
-  const button = $("auto-save");
-  button.disabled = true;
+  $("auto-save").disabled = $("auto-resume").disabled = true;
   try {
     if (auto.on) {
       await forgetAutoFile();
-      status("roster-status","자동 저장을 껐습니다. 저장된 파일은 그대로 남아 있습니다.");
+      status("roster-status","자동 저장을 껐습니다. 파일은 남아 있습니다.");
     } else if (auto.handle) {
       if (await auto.handle.requestPermission({mode:"readwrite"}) !== "granted") return;
       status("roster-status","");
@@ -1139,15 +1174,16 @@ async function toggleAutoSave() {
       status("roster-status","");
       await startAutoSave();
       await handleStore("readwrite",store => store.put(auto.handle,"roster"))
-        .catch(() => status("roster-status","이 브라우저는 파일을 기억하지 못해 다시 열면 자동 저장을 새로 켜야 합니다."));
+        .catch(() => status("roster-status","다시 열면 자동 저장을 새로 켜야 합니다."));
     }
   } catch (error) {
     if (error.name !== "AbortError") status("roster-status","자동 저장을 켜지 못했습니다. " + (error.name === "NotFoundError"
-      ? "파일이 없어졌습니다. 다시 눌러 새 파일을 만드세요." : "엑셀을 다운로드해 두세요."),"error");
+      ? "파일이 없어졌습니다. 설정에서 새로 켜세요." : "엑셀을 저장해 두세요."),"error");
     if (error.name === "NotFoundError") await forgetAutoFile();
   } finally {
-    button.disabled = false;
+    $("auto-save").disabled = $("auto-resume").disabled = false;
     renderBackup();
+    $("roster-card").scrollIntoView({block:"nearest"});
   }
 }
 
@@ -1205,12 +1241,12 @@ $("adjust-rotate").addEventListener("click",() => {
 });
 $("adjust-cancel").addEventListener("click",() => {
   closeAdjust();
-  if (!busy) status("photo-status","사진을 선택하면 라벨의 번호를 읽습니다.");
+  if (!busy) status("photo-status","");
 });
 bindAdjustGestures();
 window.addEventListener("pagehide",closeCamera);
 $("export").addEventListener("click",exportWorkbook);
-$("auto-save").addEventListener("click",toggleAutoSave);
+for (const id of ["auto-save","auto-resume"]) $(id).addEventListener("click",toggleAutoSave);
 filePicker("roster-file","roster-drop",files => loadRoster(files[0]));
 renderRoster();
 renderBackup();
