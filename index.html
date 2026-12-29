@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="라벨 사진에서 물품번호를 읽고, 원본 엑셀에서 찾아 새 명단을 만듭니다.">
   <title>물품 라벨 스캔</title>
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=8">
   <script defer src="vendor/xlsx.js"></script>
   <script defer src="label-region.js"></script>
-  <script defer src="app.js?v=14"></script>
+  <script defer src="app.js?v=15"></script>
 </head>
 <body>
   <header><h1>물품 라벨 스캔</h1></header>
@@ -21,7 +21,7 @@
       </div>
       <div id="camera-panel" hidden>
         <div class="viewfinder"><video id="camera-video" autoplay muted playsinline aria-label="후면 카메라 미리보기"></video><span id="camera-guide" aria-hidden="true"></span></div>
-        <p class="hint">15~20cm 떨어져 번호 줄을 안내선에 맞추세요.</p>
+        <p class="hint">라벨을 안내선에 맞추고 글자가 또렷할 때 찍으세요.</p>
         <div class="actions">
           <button type="button" class="primary" id="camera-shot" disabled>촬영</button>
           <button type="button" id="camera-close">닫기</button>

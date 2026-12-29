@@ -107,25 +107,24 @@ function closeCamera() {
 
 const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
 
-// Filling the guide at 1x means holding the phone about 10cm away, closer than many main lenses can focus.
-// 2x zoom gives the same framing from about 20cm.
+// Zoom stays at 1x: browsers zoom digitally, which enlarges the photo but halves its real detail.
 async function tuneCamera(track) {
   try {
     let abilities = {};
     // Chrome on Android reports these only a moment after the camera starts.
     for (let i = 0; i < 6 && track.readyState === "live"; i++) {
       abilities = track.getCapabilities?.() || {};
-      if (abilities.zoom || abilities.focusMode) break;
+      if (abilities.focusMode) break;
       await wait(250);
     }
-    const settings = {};
-    if (abilities.focusMode?.includes("continuous")) settings.focusMode = "continuous";
-    if (abilities.zoom) {
-      const unit = abilities.zoom.min >= 10 ? 100 : 1;  // Older Chrome counts zoom in percent.
-      settings.zoom = Math.min(abilities.zoom.max,Math.max(abilities.zoom.min,2 * unit));
-    }
-    if (Object.keys(settings).length) await track.applyConstraints({advanced:[settings]});
+    if (abilities.focusMode?.includes("continuous")) await track.applyConstraints({advanced:[{focusMode:"continuous"}]});
   } catch { /* The camera still works without these. */ }
+}
+
+// Shown under "자세히": which lens the browser picked and whether it can focus.
+function describeCamera(track) {
+  const {zoom,focusMode} = track.getSettings?.() || {};
+  return [track.label,focusMode && "초점 " + focusMode,zoom && "확대 " + zoom].filter(Boolean).join(" · ");
 }
 
 // A still photo is sharper than a video frame, but not every browser can take one, and some never answer.
@@ -211,7 +210,7 @@ async function captureLabel() {
     const photo = await new Promise(resolve => visible.toBlob(resolve,"image/jpeg",0.92));
     if (!photo) throw new Error("촬영 실패");
     await scan([new File([photo],"라벨 " + new Date().toLocaleTimeString("ko-KR"),{type:"image/jpeg"})],guide,
-      (still ? "고화질 사진 " : "영상 화면 ") + canvas.width + "×" + canvas.height);
+      [(still ? "고화질 사진 " : "영상 화면 ") + canvas.width + "×" + canvas.height,describeCamera(track)].filter(Boolean).join(" · "));
   } catch {
     status("photo-status","사진을 저장하지 못했습니다. 다시 촬영하세요.","error");
   } finally {
@@ -744,6 +743,110 @@ function rotated(source, angle) {
   return canvas;
 }
 
+// A label is a table of five rows between six printed rules. The bottom row holds
+// "KKR-GAM-########## / M######### / 부서", and one row is far easier to read than the whole table.
+function findRules(label) {
+  const height = 400, width = Math.max(1,Math.round(label.width * height / label.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d",{willReadFrequently:true});
+  context.drawImage(label,0,0,width,height);
+  const {data} = context.getImageData(0,0,width,height);
+  const from = Math.round(width * 0.15), to = Math.round(width * 0.85), brightness = [];
+  for (let y = 0; y < height; y++) {
+    let sum = 0;
+    for (let x = from; x < to; x++) {
+      const i = (y * width + x) * 4;
+      sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    }
+    brightness.push(sum / (to - from));
+  }
+  // A rule is a row of pixels clearly darker than the paper right above and below it.
+  const dips = [];
+  for (let y = 3; y < height - 3; y++) {
+    if (brightness[y] !== Math.min(...brightness.slice(Math.max(0,y - 6),y + 7))) continue;
+    const above = Math.max(...brightness.slice(Math.max(0,y - 9),y)), below = Math.max(...brightness.slice(y + 1,y + 10));
+    dips.push({y:y / height,depth:(above + below) / 2 - brightness[y]});
+  }
+  const deepest = Math.max(0,...dips.map(dip => dip.depth));
+  const lines = dips.filter(dip => dip.depth > 25 && dip.depth > deepest * 0.45).map(dip => dip.y);
+  let rules = [];
+  for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) {
+    const gap = lines[j] - lines[i], run = [lines[i],lines[j]];
+    if (gap < 0.09 || gap > 0.24) continue;
+    for (const line of lines.slice(j + 1)) if (Math.abs(line - run.at(-1) - gap) < gap * 0.17) run.push(line);
+    if (run.length > rules.length) rules = run;
+  }
+  return rules.length >= 5 ? rules : null;
+}
+
+function cutBottomRow(label, rules, height) {
+  const gap = (rules.at(-1) - rules[0]) / (rules.length - 1);
+  const top = (rules.at(-2) + gap * 0.1) * label.height, bottom = (rules.at(-1) - gap * 0.08) * label.height;
+  const left = label.width * 0.02, width = label.width * 0.6;  // The rest of the row is Korean text.
+  const row = document.createElement("canvas");
+  row.width = Math.max(1,Math.round(width));
+  row.height = Math.max(1,Math.round(bottom - top));
+  row.getContext("2d").drawImage(label,left,top,width,bottom - top,0,0,row.width,row.height);
+  const clean = enhance(row,height / row.height), padded = document.createElement("canvas");
+  padded.width = clean.width + 30;
+  padded.height = clean.height + 24;
+  const context = padded.getContext("2d");
+  context.fillStyle = "#fff";
+  context.fillRect(0,0,padded.width,padded.height);
+  context.drawImage(clean,15,12);
+  return padded;
+}
+
+function parseBottomRow(text) {
+  const [first,second] = text.replace(/\s/g,"").split("/");
+  const rfid = first?.match(/(\d{8,12})$/)?.[1], id = second?.match(/^M?(\d{6,10})$/)?.[1];
+  // Zeros are the digits OCR drops most, and every id starts with a run of them.
+  return rfid && id ? {rfid,id:id.replace(/^0+/,"").padStart(9,"0")} : null;
+}
+
+// Number of wrong, missing or extra digits, counted up to 4.
+function digitErrors(a, b) {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > 3) return 4;
+  let previous = Array.from({length:b.length + 1},(_,i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      current.push(Math.min(previous[j] + 1,current[j - 1] + 1,previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    }
+    previous = current;
+  }
+  return Math.min(4,previous[b.length]);
+}
+
+// Finds the item that explains both numbers of the bottom row over all readings.
+// Ids and RFIDs of neighbouring items run in parallel, so a digit that fits one item nearly fits the next:
+// the item counts as settled only when every other item needs clearly more misread digits.
+function matchBottomRow(readings, indexes) {
+  let best = null, bestErrors = Infinity, nextErrors = Infinity;
+  for (const [key,records] of indexes.rfid) {
+    const rfid = key.slice(6);
+    for (const record of records) {
+      const id = normalize(record.id).slice(1);
+      let errors = 0;
+      for (const reading of readings) errors += digitErrors(reading.rfid,rfid) + digitErrors(reading.id,id);
+      errors /= readings.length;
+      if (errors < bestErrors) {
+        nextErrors = bestErrors;
+        bestErrors = errors;
+        best = record;
+      } else if (errors < nextErrors) nextErrors = errors;
+    }
+  }
+  if (!best || bestErrors > 3) return null;
+  const rfid = normalize(best.rfid).slice(6), id = normalize(best.id).slice(1);
+  const settled = readings.some(reading => reading.id === id) && readings.some(reading => digitErrors(reading.rfid,rfid) <= 2)
+    && nextErrors - bestErrors >= 1.5;
+  return {record:best,settled};
+}
+
 // One recognition run. Stopping frees the screen at once; an OCR call already under way
 // finishes in the background and its result is ignored.
 let currentRun = null;
@@ -866,7 +969,7 @@ function reportReview({records,read,exact,near}) {
     progress.step("ocr","fail","번호를 읽지 못했습니다.");
     progress.step("match","skip");
     progress.step("add","skip");
-    return "번호를 읽지 못했습니다. 15~20cm 떨어져 다시 찍어 보세요.";
+    return "번호를 읽지 못했습니다. 글자가 또렷할 때 다시 찍어 보세요.";
   }
   progress.step("ocr",read.id.length || read.rfid.length ? "done" : "warn",describeRead(read));
   if (!records.length) {
@@ -875,10 +978,17 @@ function reportReview({records,read,exact,near}) {
     return "엑셀에 없는 번호입니다. " + describeRead(read,Object.keys(kindNames).filter(kind => read[kind].length));
   }
   if (exact.length) progress.step("match","warn","읽은 번호들이 서로 다른 물품을 가리킵니다.");
-  else if (near.length) progress.step("match","fail","읽은 번호가 엑셀에 없습니다. 한 자리만 다른 물품이 " + near.length + "건 있습니다.");
+  else if (near.length) progress.step("match","fail","읽은 번호가 엑셀에 없습니다. 번호가 비슷한 물품이 " + near.length + "건 있습니다.");
   else progress.step("match","warn","G2B 번호만 일치합니다. 같은 번호의 물품이 " + records.length + "건 있습니다.");
   progress.step("add","warn","직접 선택해야 합니다.");
   return "맞는 물품을 선택하세요.";
+}
+
+// Sets the page mode with every call: a stopped run may have left another one behind.
+// "11" finds scattered text anywhere, "7" reads a single line.
+async function ocr(worker, input, mode) {
+  await worker.setParameters({tessedit_pageseg_mode:mode});
+  return worker.recognize(input);
 }
 
 async function readPhoto(file, worker, indexes, guide, run) {
@@ -887,6 +997,7 @@ async function readPhoto(file, worker, indexes, guide, run) {
   const rank = new Map();  // record -> 0 exact, 1 one digit away, 2 same G2B number
   const exactMatches = new Set();
   const votes = new Map();
+  let rowSuggestion = null;  // The likeliest item by the number row, when it was not certain enough.
   const judge = attempt => {
     for (const record of attempt.records) {
       const level = attempt.exact.includes(record) ? 0 : attempt.near.includes(record) ? 1 : 2;
@@ -899,14 +1010,48 @@ async function readPhoto(file, worker, indexes, guide, run) {
     // Otherwise a single match counts when nothing contradicts it, or when it is read twice
     // (so one earlier misread no longer blocks it).
     const record = attempt.records[0];
+    if (rowSuggestion && rowSuggestion !== record) return null;
     votes.set(record,(votes.get(record) || 0) + 1);
     return exactMatches.size === 1 || votes.get(record) >= 2 ? attempt : null;
   };
   const recognize = async (input, method) => {
     progress.step("ocr","running",++attempts + "번째 시도 · " + method);
-    const {data} = await run.wait(() => worker.recognize(input));
+    const {data} = await run.wait(() => ocr(worker,input,"11"));
     const attempt = identify(data.text,indexes);
     for (const kind of Object.keys(read)) for (const key of attempt.read[kind]) read[kind].add(key);
+    const accepted = judge(attempt);
+    progress.attempt(describeAttempt(method,attempt,accepted));
+    return accepted;
+  };
+  const readBottomRow = async (label, method) => {
+    const rules = findRules(label);
+    if (!rules) return null;
+    progress.step("ocr","running");
+    const readings = [];
+    for (const [index,height] of [44,60,80,32].entries()) {
+      const {data} = await run.wait(() => ocr(worker,cutBottomRow(label,rules,height),"7"));
+      const reading = parseBottomRow(data.text);
+      if (reading) readings.push(reading);
+      const exact = reading && indexes.id.get("M" + reading.id)?.find(record => normalize(record.rfid) === "KKRGAM" + reading.rfid);
+      if (exact) {
+        readings.splice(0,readings.length,reading);
+        break;
+      }
+      if (index === 1 && !readings.length) break;  // Upside down, or not a label.
+    }
+    const match = readings.length ? matchBottomRow(readings,indexes) : null;
+    const keys = {id:[...new Set(readings.map(reading => "M" + reading.id))],rfid:[...new Set(readings.map(reading => "KKRGAM" + reading.rfid))],g2b:[]};
+    const found = Object.fromEntries(Object.entries(keys).map(([kind,list]) => [kind,list.flatMap(key => indexes[kind].get(key) || [])]));
+    const attempt = {read:keys,found,records:[],exact:[],confirmed:[],near:[],auto:false};
+    for (const kind of Object.keys(read)) for (const key of keys[kind]) read[kind].add(key);
+    if (match) {
+      attempt.records = [match.record];
+      if (match.settled) Object.assign(attempt,{exact:attempt.records,confirmed:attempt.records,auto:true});
+      else {
+        attempt.near = attempt.records;
+        rowSuggestion = match.record;
+      }
+    }
     const accepted = judge(attempt);
     progress.attempt(describeAttempt(method,attempt,accepted));
     return accepted;
@@ -925,6 +1070,9 @@ async function readPhoto(file, worker, indexes, guide, run) {
     else progress.step("label","none",place + "에서 찾지 못해 이미지를 그대로 읽습니다.");
     for (const [index,label] of labels.entries()) {
       const name = "찾은 라벨 " + (index + 1);
+      const turned = rotated(label,180);
+      const row = await readBottomRow(label,name + " 번호 줄") || await readBottomRow(turned,name + " 뒤집어 번호 줄");
+      if (row) return {found:labels.length,hit:row};
       // Small, far-away labels are enlarged so capitals come out roughly 30px tall.
       const scale = Math.min(3,Math.max(1,360 / label.height),2400 / Math.max(label.width,label.height));
       const clean = enhance(label,scale);
