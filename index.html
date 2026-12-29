@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="라벨 사진에서 물품번호를 읽고, 원본 엑셀에서 찾아 새 명단을 만듭니다.">
   <title>물품 라벨 스캔</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2">
   <script defer src="vendor/xlsx.js"></script>
   <script defer src="label-region.js"></script>
-  <script defer src="app.js?v=5"></script>
+  <script defer src="app.js?v=9"></script>
 </head>
 <body>
   <header><div class="bar"><span class="brand-icon" aria-hidden="true">▦</span> 물품관리 <span class="divider"></span> <span class="muted">라벨 스캔</span></div></header>
@@ -23,9 +23,9 @@
         <label class="picker" id="source-drop">
           <input id="source" type="file" accept=".xlsx">
           <span class="icon" aria-hidden="true">▤</span>
-          <strong>원본 엑셀 선택</strong><span>.xlsx 파일을 선택하거나 끌어다 놓으세요</span>
+          <strong>다른 엑셀로 바꾸기</strong><span>기본 원본 대신 쓸 .xlsx 파일을 선택하거나 끌어다 놓으세요</span>
         </label>
-        <p class="status" id="source-status" role="status">물품목록정보 파일을 불러오세요.</p>
+        <p class="status" id="source-status" role="status">기본 원본 엑셀을 불러오는 중…</p>
       </section>
       <section class="card" aria-labelledby="photo-title">
         <h2 id="photo-title">라벨 사진</h2>
@@ -41,12 +41,22 @@
             <button type="button" id="camera-close">카메라 닫기</button>
           </div>
         </div>
+        <div class="adjust-panel" id="adjust-panel" hidden>
+          <div class="viewfinder"><canvas id="adjust-canvas" tabindex="0" aria-label="라벨 사진 위치 조정. 화살표 키로 이동하고 +, - 키로 확대하거나 축소합니다."></canvas><span id="adjust-guide" aria-hidden="true"></span></div>
+          <p>사진을 끌어서 물품고유번호와 RFID가 있는 줄을 흰 안내선 안에 맞추세요. 두 손가락이나 마우스 휠로 확대할 수 있습니다.</p>
+          <div class="camera-actions">
+            <button type="button" class="primary" id="adjust-scan" disabled>이 위치로 인식</button>
+            <button type="button" id="adjust-rotate" disabled>90° 회전</button>
+            <button type="button" id="adjust-skip" disabled>맞추지 않고 인식</button>
+            <button type="button" id="adjust-cancel">취소</button>
+          </div>
+        </div>
         <p class="status" id="photo-status" role="status">원본 엑셀을 불러오면 스캔할 수 있습니다.</p>
         <label class="picker" id="photo-drop">
           <input id="photos" type="file" accept="image/*" multiple disabled>
           <img id="preview" alt="" hidden>
           <span class="icon" aria-hidden="true">▣</span>
-          <strong>갤러리에서 선택</strong><span>저장된 라벨 사진을 여러 장 선택할 수 있습니다</span>
+          <strong>갤러리에서 선택</strong><span>사진을 안내선에 맞춘 뒤 인식합니다 · 여러 장 선택 가능</span>
         </label>
         <form id="lookup">
           <label for="query">번호 직접 검색</label>

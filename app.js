@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const fields = {id:"물품고유번호", rfid:"RFID 관리번호", g2b:"G2B목록번호",
   name:"G2B물품분류명", spec:"G2B목록명", location:"설치장소", price:"취득금액"};
 const storageKey = "inventory-label-roster-v1";
+const defaultSource = "data/catalog.xlsx";  // Replace this file to update the built-in catalog.
 const rows = new Map();
 let catalog, busy = false, workerPromise, photoUrl;
 let cameraStream, openingCamera = false, capturing = false, cameraRequest = 0;
@@ -35,6 +36,7 @@ function setBusy(value) {
   $("query").disabled = value || !catalog;
   $("lookup").querySelector("button").disabled = value || !catalog;
   updateCameraControls();
+  updateAdjustControls();
 }
 
 function updateCameraControls() {
@@ -49,6 +51,7 @@ async function openCamera() {
     $("camera-file").click();
     return;
   }
+  closeAdjust();
   const request = ++cameraRequest;
   openingCamera = true;
   $("camera-panel").hidden = false;
@@ -128,6 +131,222 @@ async function captureLabel() {
   }
 }
 
+// Gallery photos: the user drags and zooms each photo under the same guide the camera uses.
+const adjust = {queue:[], total:0, image:null, request:0, x:0, y:0, scale:1, min:1, max:1, turn:0,
+  pointers:new Map(), frame:0};
+
+function updateAdjustControls() {
+  for (const id of ["adjust-scan","adjust-rotate","adjust-skip"]) $(id).disabled = busy || !adjust.image;
+}
+
+function canvasPoint(event) {
+  const box = $("adjust-canvas").getBoundingClientRect();
+  return {x:event.clientX - box.left, y:event.clientY - box.top};
+}
+
+function adjustExtent() {
+  const {width,height} = adjust.image;
+  return adjust.turn % 2 ? {width:height,height:width} : {width,height};
+}
+
+function fitAdjust() {
+  const box = $("adjust-canvas").getBoundingClientRect();
+  const {width,height} = adjustExtent();
+  const fit = Math.min(box.width / width,box.height / height);
+  adjust.scale = fit;
+  adjust.min = fit * 0.5;
+  adjust.max = Math.max(fit * 12,3);
+  adjust.x = box.width / 2;
+  adjust.y = box.height / 2;
+}
+
+function clampAdjust() {
+  // Keep the stage center over the photo so it can never be dragged out of sight.
+  const box = $("adjust-canvas").getBoundingClientRect();
+  const {width,height} = adjustExtent();
+  const halfWidth = width * adjust.scale / 2, halfHeight = height * adjust.scale / 2;
+  adjust.x = Math.min(box.width / 2 + halfWidth,Math.max(box.width / 2 - halfWidth,adjust.x));
+  adjust.y = Math.min(box.height / 2 + halfHeight,Math.max(box.height / 2 - halfHeight,adjust.y));
+}
+
+function placeAdjustImage(context, ratio, left, top) {
+  // Maps stage CSS pixels (shifted by left/top) to output pixels; shared by the preview and the crop.
+  context.setTransform(ratio,0,0,ratio,0,0);
+  context.translate(adjust.x - left,adjust.y - top);
+  context.rotate(adjust.turn * Math.PI / 2);
+  context.scale(adjust.scale,adjust.scale);
+  context.imageSmoothingQuality = "high";
+  context.drawImage(adjust.image,-adjust.image.width / 2,-adjust.image.height / 2);
+}
+
+function drawAdjust() {
+  adjust.frame = 0;
+  const canvas = $("adjust-canvas");
+  const box = canvas.getBoundingClientRect(), ratio = globalThis.devicePixelRatio || 1;
+  const width = Math.round(box.width * ratio), height = Math.round(box.height * ratio);
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const context = canvas.getContext("2d");
+  context.setTransform(1,0,0,1,0,0);
+  context.clearRect(0,0,width,height);
+  if (adjust.image) placeAdjustImage(context,ratio,0,0);
+}
+
+function redrawAdjust() {
+  if (adjust.image && !adjust.frame) adjust.frame = requestAnimationFrame(drawAdjust);
+}
+
+function zoomAdjust(factor, x, y) {
+  const scale = Math.min(adjust.max,Math.max(adjust.min,adjust.scale * factor));
+  adjust.x = x + (adjust.x - x) * scale / adjust.scale;
+  adjust.y = y + (adjust.y - y) * scale / adjust.scale;
+  adjust.scale = scale;
+  clampAdjust();
+  redrawAdjust();
+}
+
+function cropAdjustGuide() {
+  const stage = $("adjust-canvas").getBoundingClientRect(), guide = $("adjust-guide").getBoundingClientRect();
+  // Crop at the photo's own resolution (never below the on-screen size), capped for OCR speed.
+  const ratio = Math.max(1,Math.min(1 / adjust.scale,3000 / Math.max(guide.width,guide.height)));
+  const crop = document.createElement("canvas");
+  crop.width = Math.max(1,Math.round(guide.width * ratio));
+  crop.height = Math.max(1,Math.round(guide.height * ratio));
+  const context = crop.getContext("2d");
+  context.fillStyle = "#fff";
+  context.fillRect(0,0,crop.width,crop.height);
+  placeAdjustImage(context,ratio,guide.left - stage.left,guide.top - stage.top);
+  return crop;
+}
+
+function releaseAdjustImage() {
+  adjust.image?.close?.();
+  adjust.image = null;
+  adjust.pointers.clear();
+  drawAdjust();
+  updateAdjustControls();
+}
+
+function closeAdjust() {
+  ++adjust.request;
+  adjust.queue = [];
+  releaseAdjustImage();
+  $("adjust-panel").hidden = true;
+}
+
+function startAdjust(files) {
+  if (!catalog || busy || !files.length) return;
+  closeCamera();
+  closeAdjust();
+  adjust.queue = [...files];
+  adjust.total = files.length;
+  showNextAdjust();
+}
+
+async function showNextAdjust() {
+  releaseAdjustImage();
+  const file = adjust.queue[0];
+  if (!file) {
+    closeAdjust();
+    return;
+  }
+  const request = ++adjust.request;
+  $("adjust-panel").hidden = false;
+  let image;
+  try {
+    image = await decodePhoto(file);
+  } catch {
+    if (request !== adjust.request) return;
+    adjust.queue.shift();
+    showResult(file.name,"사진을 읽지 못했습니다. JPG 또는 PNG로 다시 올리거나 번호를 직접 검색하세요.");
+    return showNextAdjust();
+  }
+  if (request !== adjust.request) {
+    image.close?.();
+    return;
+  }
+  adjust.image = image;
+  adjust.turn = 0;
+  fitAdjust();
+  drawAdjust();
+  updateAdjustControls();
+  const position = adjust.total > 1 ? "사진 " + (adjust.total - adjust.queue.length + 1) + " / " + adjust.total + " · " : "";
+  status("photo-status",position + "번호가 있는 줄을 안내선에 맞춘 뒤 인식하세요.");
+  $("adjust-canvas").focus({preventScroll:true});
+}
+
+async function scanAdjusted(useGuide) {
+  if (busy || !adjust.image) return;
+  const file = adjust.queue.shift();
+  const guide = useGuide ? cropAdjustGuide() : null;
+  releaseAdjustImage();
+  await scan([file],guide);
+  if (!$("adjust-panel").hidden) showNextAdjust();
+}
+
+function bindAdjustGestures() {
+  const canvas = $("adjust-canvas");
+  canvas.addEventListener("pointerdown",event => {
+    if (!adjust.image) return;
+    canvas.setPointerCapture(event.pointerId);
+    adjust.pointers.set(event.pointerId,canvasPoint(event));
+  });
+  canvas.addEventListener("pointermove",event => {
+    const before = adjust.pointers.get(event.pointerId);
+    if (!before) return;
+    const now = canvasPoint(event);
+    const other = [...adjust.pointers].find(([id]) => id !== event.pointerId)?.[1];
+    adjust.pointers.set(event.pointerId,now);
+    if (other) {
+      // Pinch: follow the midpoint and scale by the change in finger distance.
+      const span = Math.hypot(before.x - other.x,before.y - other.y);
+      adjust.x += (now.x - before.x) / 2;
+      adjust.y += (now.y - before.y) / 2;
+      if (span > 0) zoomAdjust(Math.hypot(now.x - other.x,now.y - other.y) / span,(now.x + other.x) / 2,(now.y + other.y) / 2);
+    } else {
+      adjust.x += now.x - before.x;
+      adjust.y += now.y - before.y;
+    }
+    clampAdjust();
+    redrawAdjust();
+  });
+  for (const type of ["pointerup","pointercancel"]) {
+    canvas.addEventListener(type,event => adjust.pointers.delete(event.pointerId));
+  }
+  canvas.addEventListener("wheel",event => {
+    if (!adjust.image) return;
+    event.preventDefault();
+    const point = canvasPoint(event);
+    zoomAdjust(Math.exp(-event.deltaY * 0.0015),point.x,point.y);
+  },{passive:false});
+  canvas.addEventListener("keydown",event => {
+    if (!adjust.image) return;
+    const box = canvas.getBoundingClientRect();
+    const move = {ArrowLeft:[-20,0],ArrowRight:[20,0],ArrowUp:[0,-20],ArrowDown:[0,20]}[event.key];
+    const zoom = {"+":1.2,"=":1.2,"-":1 / 1.2}[event.key];
+    if (move) {
+      adjust.x += move[0];
+      adjust.y += move[1];
+      clampAdjust();
+      redrawAdjust();
+    } else if (zoom) {
+      zoomAdjust(zoom,box.width / 2,box.height / 2);
+    } else if (event.key === "Enter") {
+      scanAdjusted(true);
+    } else {
+      return;
+    }
+    event.preventDefault();
+  });
+  new ResizeObserver(() => { clampAdjustIfShown(); redrawAdjust(); }).observe(canvas);
+}
+
+function clampAdjustIfShown() {
+  if (adjust.image && !$("adjust-panel").hidden) clampAdjust();
+}
+
 function buildCatalog(workbook) {
   for (const name of workbook.SheetNames) {
     const grid = XLSX.utils.sheet_to_json(workbook.Sheets[name], {header:1, defval:null, raw:true});
@@ -151,12 +370,26 @@ function buildCatalog(workbook) {
         indexes[kind].get(value).push(record);
       }
     }
-    if (data.length) return {indexes, count:data.length};
+    if (data.length) return {indexes, count:data.length, name};
   }
   throw new Error("물품고유번호, RFID 관리번호, G2B목록번호 열이 있는 엑셀을 선택하세요.");
 }
 
-async function loadSource(file) {
+async function loadDefaultSource() {
+  status("source-status","기본 원본 엑셀을 불러오는 중…");
+  try {
+    // no-cache revalidates, so a replaced catalog is picked up on the next visit.
+    const response = await fetch(defaultSource,{cache:"no-cache"});
+    if (!response.ok) throw new Error("기본 원본 없음");
+    const file = new File([await response.blob()],"catalog.xlsx");
+    if (catalog || busy) return;  // The user already picked another file.
+    await loadSource(file,true);
+  } catch {
+    if (!catalog && !busy) status("source-status","기본 원본 엑셀을 불러오지 못했습니다. 파일을 직접 선택하세요.","error");
+  }
+}
+
+async function loadSource(file, builtIn = false) {
   if (!file || busy) return;
   setBusy(true);
   status("source-status","원본 엑셀을 읽는 중…");
@@ -164,8 +397,10 @@ async function loadSource(file) {
     if (!globalThis.XLSX) throw new Error("엑셀 처리 모듈을 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침하세요.");
     if (!/\.xlsx$/i.test(file.name)) throw new Error(".xlsx 형식의 파일을 선택하세요.");
     catalog = buildCatalog(XLSX.read(await file.arrayBuffer(), {cellDates:true}));
+    // Start downloading OCR in the background so the first photo does not wait for it.
+    getWorker().catch(() => { /* scan() retries and reports the failure. */ });
     $("results").replaceChildren();
-    status("source-status",file.name + " · " + catalog.count.toLocaleString("ko-KR") + "건","success");
+    status("source-status",(builtIn ? "기본 원본 " + catalog.name : file.name) + " · " + catalog.count.toLocaleString("ko-KR") + "건","success");
     status("photo-status","사진을 선택하면 라벨의 번호를 읽습니다.");
   } catch (error) {
     status("source-status",error.message + (catalog ? " 이전 원본을 계속 사용합니다." : ""),"error");
@@ -174,28 +409,55 @@ async function loadSource(file) {
   }
 }
 
+// Every 물품고유번호 is M + 9 digits, every RFID KKR-GAM- + 10 digits, every G2B number 8-8 digits.
+// The label prints "KKR-GAM-… / M… / 부서": without "/" OCR drops it or reads it as a digit,
+// gluing the RFID and the id together so neither is found.
+const ocrCharacters = "0123456789AGKMR-/";
+const prefixes = {id:"M",rfid:"KKRGAM",g2b:""};
+
+function oneDigitAway(key, start) {
+  const keys = [];
+  for (let i = start; i < key.length; i++) {
+    for (const digit of "0123456789") if (digit !== key[i]) keys.push(key.slice(0,i) + digit + key.slice(i + 1));
+  }
+  return keys;
+}
+
 function identify(text, indexes) {
   const source = text.normalize("NFKC").toUpperCase();
   const dash = "[\\s.‐‑–—−-]*";
   const digits = (length) => "(?:[0-9OILZSB]" + dash + "){" + (length - 1) + "}[0-9OILZSB]";
   const numbers = value => normalize(value).replace(/[OILZSB]/g,char => ({O:"0",I:"1",L:"1",Z:"2",S:"5",B:"8"})[char]);
+  // Digit lookarounds instead of \b: a stray letter stuck to a number must not hide it.
+  // The id pattern skips the "M" of "GAM" so an RFID is never read as an id.
   const patterns = {
-    id:new RegExp("\\bM" + dash + "(" + digits(9) + ")\\b","g"),
-    rfid:new RegExp("\\bKKR" + dash + "GAM" + dash + "(" + digits(10) + ")\\b","g"),
-    g2b:new RegExp("\\b(" + digits(8) + ")" + dash + "(" + digits(8) + ")\\b","g")
+    id:new RegExp("(?<![0-9]|GA)M" + dash + "(" + digits(9) + ")(?![0-9])","g"),
+    rfid:new RegExp("KKR" + dash + "GAM" + dash + "(" + digits(10) + ")(?![0-9])","g"),
+    g2b:new RegExp("(?<![0-9])(" + digits(8) + ")" + dash + "(" + digits(8) + ")(?![0-9])","g")
   };
-  const found = {};
+  const read = {}, found = {};
   for (const [kind,pattern] of Object.entries(patterns)) {
-    const prefix = {id:"M",rfid:"KKRGAM",g2b:""}[kind];
-    const keys = [...source.matchAll(pattern)].map(match => prefix + numbers(match.slice(1).join("")));
-    found[kind] = [...new Set(keys.flatMap(key => indexes[kind].get(key) || []))];
+    read[kind] = [...new Set([...source.matchAll(pattern)].map(match => prefixes[kind] + numbers(match.slice(1).join(""))))];
+    found[kind] = [...new Set(read[kind].flatMap(key => indexes[kind].get(key) || []))];
   }
   const exact = [...new Set([...found.id,...found.rfid])];
+  // Two independent numbers naming the same item.
+  const confirmed = found.id.filter(record => found.rfid.includes(record));
   if (exact.length) {
     const agrees = !found.g2b.length || found.g2b.includes(exact[0]);
-    return {records:exact, exact, auto:exact.length === 1 && agrees};
+    return {records:exact,exact,confirmed,near:[],auto:exact.length === 1 && agrees};
   }
-  return {records:found.g2b,exact,auto:false};
+  // A well-formed number missing from the catalog is likely one misread digit: offer its neighbours, never auto-add.
+  const near = new Set();
+  for (const kind of ["id","rfid"]) {
+    for (const key of read[kind]) {
+      for (const variant of oneDigitAway(key,prefixes[kind].length)) {
+        for (const record of indexes[kind].get(variant) || []) near.add(record);
+      }
+    }
+  }
+  const nearList = [...near].sort((a,b) => found.g2b.includes(b) - found.g2b.includes(a));
+  return {records:[...nearList,...found.g2b.filter(record => !near.has(record))],exact,confirmed,near:nearList,auto:false};
 }
 
 function persist() {
@@ -290,9 +552,12 @@ async function getWorker() {
           document.head.append(script);
         });
       }
-      return Tesseract.createWorker("eng",1,{workerPath:base + "worker.min.js",
+      const worker = await Tesseract.createWorker("eng",1,{workerPath:base + "worker.min.js",
         corePath:"https://cdn.jsdelivr.net/npm/tesseract.js-core@6.0.0",
         langPath:"https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int"});
+      // Labels only need M…, KKR-GAM-… and ########-######## numbers; fewer allowed characters means fewer misreads.
+      await worker.setParameters({tessedit_pageseg_mode:"11",tessedit_char_whitelist:ocrCharacters});
+      return worker;
     })().catch(error => { workerPromise = null; throw error; });
   }
   return workerPromise;
@@ -317,15 +582,57 @@ async function decodePhoto(file) {
   }
 }
 
+// Grayscale, contrast 1.45 and optional resizing, done on pixels so it works where canvas filters do not.
+function enhance(source, scale = 1) {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1,Math.round(source.width * scale));
+  canvas.height = Math.max(1,Math.round(source.height * scale));
+  const context = canvas.getContext("2d",{willReadFrequently:true});
+  context.imageSmoothingQuality = "high";
+  context.drawImage(source,0,0,canvas.width,canvas.height);
+  const image = context.getImageData(0,0,canvas.width,canvas.height), data = image.data;
+  for (let i = 0; i < data.length; i += 4) {
+    const value = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] - 128) * 1.45 + 128;
+    data[i] = data[i + 1] = data[i + 2] = value;
+  }
+  context.putImageData(image,0,0);
+  return canvas;
+}
+
+function rotated(source, angle) {
+  const canvas = document.createElement("canvas");
+  const swapped = angle % 180 !== 0;
+  canvas.width = swapped ? source.height : source.width;
+  canvas.height = swapped ? source.width : source.height;
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#fff";
+  context.fillRect(0,0,canvas.width,canvas.height);
+  context.translate(canvas.width / 2,canvas.height / 2);
+  context.rotate(angle * Math.PI / 180);
+  context.drawImage(source,-source.width / 2,-source.height / 2);
+  return canvas;
+}
+
 async function readPhoto(file, worker, indexes, guide) {
-  const candidates = new Set();
+  const rank = new Map();  // record -> 0 exact, 1 one digit away, 2 same G2B number
   const exactMatches = new Set();
+  const votes = new Map();
   const recognize = async input => {
     const {data} = await worker.recognize(input);
     const attempt = identify(data.text,indexes);
-    for (const record of attempt.records) candidates.add(record);
+    for (const record of attempt.records) {
+      const level = attempt.exact.includes(record) ? 0 : attempt.near.includes(record) ? 1 : 2;
+      rank.set(record,Math.min(rank.get(record) ?? 2,level));
+    }
     for (const record of attempt.exact) exactMatches.add(record);
-    return attempt.auto && exactMatches.size === 1 ? attempt : null;
+    // 물품고유번호 and RFID agreeing in one reading settles it, whatever earlier readings said.
+    if (attempt.confirmed.length === 1) return {...attempt,records:attempt.confirmed,auto:true};
+    if (!attempt.auto) return null;
+    // Otherwise a single match counts when nothing contradicts it, or when it is read twice
+    // (so one earlier misread no longer blocks it).
+    const record = attempt.records[0];
+    votes.set(record,(votes.get(record) || 0) + 1);
+    return exactMatches.size === 1 || votes.get(record) >= 2 ? attempt : null;
   };
   const readDetectedLabels = async source => {
     let labels;
@@ -333,57 +640,42 @@ async function readPhoto(file, worker, indexes, guide) {
       labels = typeof labelRegion === "undefined" ? [] : labelRegion.detect(source);
     } catch {
       // A failed optional crop should still allow full-image OCR.
-      return null;
+      return {found:0};
     }
-    if (!labels.length) return null;
-    await worker.setParameters({tessedit_pageseg_mode:"11"});
     for (const label of labels) {
-      const upright = await recognize(label);
-      if (upright) return {...upright,rectified:true};
-      const rotated = document.createElement("canvas");
-      rotated.width = label.width;
-      rotated.height = label.height;
-      const context = rotated.getContext("2d");
-      context.translate(rotated.width,rotated.height);
-      context.rotate(Math.PI);
-      context.drawImage(label,0,0);
-      const flipped = await recognize(rotated);
-      if (flipped) return {...flipped,rectified:true};
+      // Small, far-away labels are enlarged so capitals come out roughly 30px tall.
+      const scale = Math.min(3,Math.max(1,360 / label.height),2400 / Math.max(label.width,label.height));
+      const clean = enhance(label,scale);
+      // Rectified labels are always landscape, so the only unknown is upside down.
+      const upright = await recognize(clean);
+      if (upright) return {found:labels.length,hit:{...upright,rectified:true}};
+      const flipped = await recognize(rotated(clean,180));
+      if (flipped) return {found:labels.length,hit:{...flipped,rectified:true}};
     }
-    return null;
+    return {found:labels.length};
   };
+  let guideLabels = 0;
   if (guide) {
     const detected = await readDetectedLabels(guide);
-    if (detected) return detected;
-    await worker.setParameters({tessedit_pageseg_mode:"11"});
-    const direct = await recognize(guide);
+    if (detected.hit) return detected.hit;
+    guideLabels = detected.found;
+    const direct = await recognize(enhance(guide));
     if (direct) return direct;
   }
   const image = await decodePhoto(file);
   try {
-    const detected = await readDetectedLabels(image);
-    if (detected) return detected;
-    const oriented = document.createElement("canvas");
-    const context = oriented.getContext("2d");
+    // The photo was framed by the guide: when labels were already found and read there, looking for them again repeats the work.
+    if (!guideLabels) {
+      const detected = await readDetectedLabels(image);
+      if (detected.hit) return detected.hit;
+    }
     const angles = image.width < image.height ? [0,90,270,180] : [0,180,90,270];
-    const scale = Math.min(1.8,2400 / Math.max(image.width,image.height));
-    const width = Math.max(1,Math.round(image.width * scale));
-    const height = Math.max(1,Math.round(image.height * scale));
-    await worker.setParameters({tessedit_pageseg_mode:"11"});
+    const prepared = enhance(image,Math.min(1.8,2400 / Math.max(image.width,image.height)));
     for (const angle of angles) {
-      const swapped = angle % 180 !== 0;
-      oriented.width = swapped ? height : width;
-      oriented.height = swapped ? width : height;
-      context.fillStyle = "#fff";
-      context.fillRect(0,0,oriented.width,oriented.height);
-      context.translate(oriented.width / 2,oriented.height / 2);
-      context.rotate(angle * Math.PI / 180);
-      context.filter = "grayscale(1) contrast(1.45)";
-      context.drawImage(image,-width / 2,-height / 2,width,height);
-      const attempt = await recognize(oriented);
+      const attempt = await recognize(angle ? rotated(prepared,angle) : prepared);
       if (attempt) return attempt;
     }
-    return {records:[...candidates],auto:false};
+    return {records:[...rank].sort((a,b) => a[1] - b[1]).map(([record]) => record),auto:false};
   } finally {
     image.close?.();
   }
@@ -474,7 +766,7 @@ function filePicker(inputId, dropId, handler) {
 }
 
 filePicker("source","source-drop",files => loadSource(files[0]));
-filePicker("photos","photo-drop",scan);
+filePicker("photos","photo-drop",startAdjust);
 $("camera-file").addEventListener("change",event => {
   const files = [...event.target.files];
   event.target.value = "";
@@ -484,6 +776,25 @@ $("camera-open").addEventListener("click",openCamera);
 $("camera-close").addEventListener("click",closeCamera);
 $("camera-shot").addEventListener("click",captureLabel);
 $("camera-video").addEventListener("loadedmetadata",updateCameraControls);
+$("adjust-scan").addEventListener("click",() => scanAdjusted(true));
+$("adjust-skip").addEventListener("click",() => scanAdjusted(false));
+$("adjust-rotate").addEventListener("click",() => {
+  if (!adjust.image) return;
+  // Turn clockwise around the guide's center so the part already aligned stays under the guide.
+  const box = $("adjust-canvas").getBoundingClientRect();
+  const dx = adjust.x - box.width / 2, dy = adjust.y - box.height / 2;
+  adjust.x = box.width / 2 - dy;
+  adjust.y = box.height / 2 + dx;
+  adjust.turn = (adjust.turn + 1) % 4;
+  clampAdjust();
+  redrawAdjust();
+});
+$("adjust-cancel").addEventListener("click",() => {
+  closeAdjust();
+  if (!busy) status("photo-status","사진을 선택하면 라벨의 번호를 읽습니다.");
+});
+bindAdjustGestures();
 window.addEventListener("pagehide",closeCamera);
 $("export").addEventListener("click",exportWorkbook);
 renderRoster();
+loadDefaultSource();

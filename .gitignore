@@ -1,0 +1,13 @@
+# 내보낸 명단 등 엑셀은 올리지 않음. 앱이 기본으로 불러오는 원본(data/catalog.xlsx)만 예외
+*.xlsx
+*.xls
+*.csv
+!data/catalog.xlsx
+
+# 예시 라벨 사진은 로컬에서만 사용 (저장소에 올리지 않음)
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.heif
+*.webp
