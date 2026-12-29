@@ -4,6 +4,8 @@ const $ = id => document.getElementById(id);
 const fields = {id:"물품고유번호", rfid:"RFID 관리번호", g2b:"G2B목록번호",
   name:"G2B물품분류명", spec:"G2B목록명", location:"설치장소", price:"취득금액"};
 const storageKey = "inventory-label-roster-v1";
+const unsavedKey = "inventory-label-unsaved-v1";
+const rosterSheet = "불용처리 대상";
 const defaultSource = "data/catalog.xlsx";  // Replace this file to update the built-in catalog.
 const rows = new Map();
 let catalog, busy = false, workerPromise, photoUrl;
@@ -16,8 +18,13 @@ function restoreRecord(record) {
   }
   return record;
 }
+let rosterMissing = true;  // Nothing stored here: a first visit, or the browser data was cleared.
+let unsaved = 0;           // Changes that are in no file yet.
 try {
-  for (const record of JSON.parse(localStorage.getItem(storageKey) || "[]")) rows.set(record.key, restoreRecord(record));
+  const stored = localStorage.getItem(storageKey);
+  rosterMissing = stored === null;
+  for (const record of JSON.parse(stored || "[]")) rows.set(record.key, restoreRecord(record));
+  unsaved = Number(localStorage.getItem(unsavedKey) ?? rows.size) || 0;
 } catch { /* Browsers can disable local storage. */ }
 
 function normalize(value) {
@@ -428,30 +435,38 @@ function clampAdjustIfShown() {
   if (adjust.image && !$("adjust-panel").hidden) clampAdjust();
 }
 
+function readSheet(workbook, name) {
+  const grid = XLSX.utils.sheet_to_json(workbook.Sheets[name], {header:1, defval:null, raw:true});
+  const headerRow = grid.findIndex(row => [fields.id,fields.rfid,fields.g2b].every(field => row.includes(field)));
+  if (headerRow === -1) return null;
+  const headers = grid[headerRow];
+  const col = Object.fromEntries(Object.entries(fields).map(([key,field]) => [key,headers.indexOf(field)]));
+  const records = [];
+  for (const [offset, cells] of grid.slice(headerRow + 1).entries()) {
+    const id = normalize(cells[col.id]), rfid = normalize(cells[col.rfid]), g2b = normalize(cells[col.g2b]);
+    if (!id && !rfid && !g2b) continue;
+    records.push({key:id || rfid || name + ":" + offset, headers, cells,
+      name:cells[col.name] || cells[col.spec], spec:cells[col.spec],
+      id:cells[col.id], rfid:cells[col.rfid], g2b:cells[col.g2b],
+      location:cells[col.location], price:cells[col.price]});
+  }
+  return {headers,records};
+}
+
 function buildCatalog(workbook) {
   for (const name of workbook.SheetNames) {
-    const grid = XLSX.utils.sheet_to_json(workbook.Sheets[name], {header:1, defval:null, raw:true});
-    const headerRow = grid.findIndex(row => [fields.id,fields.rfid,fields.g2b].every(field => row.includes(field)));
-    if (headerRow === -1) continue;
-    const headers = grid[headerRow];
-    const col = Object.fromEntries(Object.entries(fields).map(([key,field]) => [key,headers.indexOf(field)]));
+    const sheet = readSheet(workbook,name);
+    if (!sheet?.records.length) continue;
     const indexes = {id:new Map(),rfid:new Map(),g2b:new Map()};
-    const data = [];
-    for (const [offset, cells] of grid.slice(headerRow + 1).entries()) {
-      const id = normalize(cells[col.id]), rfid = normalize(cells[col.rfid]), g2b = normalize(cells[col.g2b]);
-      if (!id && !rfid && !g2b) continue;
-      const record = {key:id || rfid || name + ":" + offset, headers, cells,
-        name:cells[col.name] || cells[col.spec], spec:cells[col.spec],
-        id:cells[col.id], rfid:cells[col.rfid], g2b:cells[col.g2b],
-        location:cells[col.location], price:cells[col.price]};
-      data.push(record);
-      for (const [kind, value] of Object.entries({id,rfid,g2b})) {
+    for (const record of sheet.records) {
+      for (const kind of Object.keys(indexes)) {
+        const value = normalize(record[kind]);
         if (!value) continue;
         if (!indexes[kind].has(value)) indexes[kind].set(value, []);
         indexes[kind].get(value).push(record);
       }
     }
-    if (data.length) return {indexes, count:data.length, name};
+    return {indexes, headers:sheet.headers, count:sheet.records.length, name};
   }
   throw new Error("물품고유번호, RFID 관리번호, G2B목록번호 열이 있는 엑셀을 선택하세요.");
 }
@@ -541,12 +556,22 @@ function identify(text, indexes) {
   return {records:[...nearList,...found.g2b.filter(record => !near.has(record))],exact,confirmed,near:nearList,read,found,auto:false};
 }
 
-function persist() {
+function setUnsaved(count) {
+  unsaved = count;
+  try {
+    localStorage.setItem(unsavedKey,String(count));
+  } catch { /* Only the reminder is lost. */ }
+  renderBackup();
+}
+
+function persist(changes = 1) {
   try {
     localStorage.setItem(storageKey,JSON.stringify([...rows.values()]));
   } catch {
     status("photo-status","브라우저 저장 공간이 부족하거나 제한되어 있습니다. 작업을 마치기 전에 엑셀을 다운로드하세요.","error");
   }
+  setUnsaved(unsaved + changes);
+  autoSave();
 }
 
 function add(record) {
@@ -941,30 +966,198 @@ async function scan(files, guide = null, source = "") {
   }
 }
 
+function rosterWorkbook() {
+  if (!globalThis.XLSX) throw new Error("엑셀 처리 모듈을 불러오지 못했습니다.");
+  const groups = new Map();
+  for (const record of rows.values()) {
+    const key = JSON.stringify(record.headers);
+    if (!groups.has(key)) groups.set(key,[record.headers]);
+    groups.get(key).push(record.cells);
+  }
+  // An emptied roster is saved as a sheet with headers only.
+  if (!groups.size) groups.set("",[catalog?.headers || Object.values(fields)]);
+  const workbook = XLSX.utils.book_new();
+  for (const [i,grid] of [...groups.values()].entries()) {
+    const sheet = XLSX.utils.aoa_to_sheet(grid,{cellDates:true,dateNF:"yyyy-mm-dd"});
+    sheet["!cols"] = grid[0].map(header => ({wch:header === fields.spec ? 54 : 22}));
+    sheet["!autofilter"] = {ref:sheet["!ref"]};
+    XLSX.utils.book_append_sheet(workbook,sheet, i ? rosterSheet + " " + (i + 1) : rosterSheet);
+  }
+  return workbook;
+}
+
 function exportWorkbook() {
   if (!rows.size) return;
   try {
-    if (!globalThis.XLSX) throw new Error("엑셀 처리 모듈을 불러오지 못했습니다.");
-    const records = [...rows.values()];
-    const signature = headers => JSON.stringify(headers);
-    const groups = new Map();
-    for (const record of records) {
-      const key = signature(record.headers);
-      if (!groups.has(key)) groups.set(key,[record.headers]);
-      groups.get(key).push(record.cells);
-    }
-    const workbook = XLSX.utils.book_new();
-    for (const [i,grid] of [...groups.values()].entries()) {
-      const sheet = XLSX.utils.aoa_to_sheet(grid,{cellDates:true,dateNF:"yyyy-mm-dd"});
-      sheet["!cols"] = grid[0].map(header => ({wch:header === fields.spec ? 54 : 22}));
-      sheet["!autofilter"] = {ref:sheet["!ref"]};
-      XLSX.utils.book_append_sheet(workbook,sheet, i ? "불용처리 대상 " + (i + 1) : "불용처리 대상");
-    }
     const date = new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Seoul"}).format(new Date());
-    XLSX.writeFile(workbook,"불용처리_대상명단_" + date + ".xlsx",{compression:true});
+    XLSX.writeFile(rosterWorkbook(),"불용처리_대상명단_" + date + ".xlsx",{compression:true});
+    setUnsaved(0);
+    status("roster-status","");
   } catch (error) {
-    status("photo-status",error.message,"error");
+    status("roster-status",error.message,"error");
   }
+}
+
+// Adds the items of a roster file made by this app; items already listed are left as they are.
+async function importRoster(file) {
+  if (!globalThis.XLSX) throw new Error("엑셀 처리 모듈을 불러오지 못했습니다.");
+  let sheets;
+  try {
+    const workbook = XLSX.read(await file.arrayBuffer(),{cellDates:true});
+    // Checking the sheet name keeps the whole source catalog from being added by mistake.
+    sheets = workbook.SheetNames.filter(name => name.startsWith(rosterSheet)).map(name => readSheet(workbook,name)).filter(Boolean);
+  } catch {
+    throw new Error("파일을 읽지 못했습니다. 이 앱에서 저장한 명단 엑셀을 선택하세요.");
+  }
+  if (!sheets.length) throw new Error("명단 파일이 아닙니다. 이 앱에서 저장한 명단 엑셀을 선택하세요.");
+  let added = 0, same = 0;
+  for (const record of sheets.flatMap(sheet => sheet.records)) {
+    // Row positions differ between files, so items without a number of their own are told apart by content.
+    if (!normalize(record.id) && !normalize(record.rfid)) record.key = "cells:" + JSON.stringify(record.cells);
+    if (rows.has(record.key)) same++;
+    else {
+      rows.set(record.key,record);
+      added++;
+    }
+  }
+  renderRoster();
+  return {added,same};
+}
+
+async function loadRoster(file) {
+  if (!file) return;
+  try {
+    const {added,same} = await importRoster(file);
+    if (added) persist(added);
+    status("roster-status",file.name + " · " + added + "건 추가 · " + same + "건은 이미 있음","success");
+  } catch (error) {
+    status("roster-status",error.message,"error");
+  }
+}
+
+// Auto save: the browser remembers one file the user chose and rewrites it after every change.
+// Chrome and Edge only (Android from version 132); elsewhere the button stays hidden.
+const canAutoSave = "showSaveFilePicker" in globalThis && "indexedDB" in globalThis;
+const auto = {handle:null,on:false,writing:false,again:false,savedAt:null};
+
+function handleStore(mode, action) {
+  return new Promise((resolve,reject) => {
+    const open = indexedDB.open("inventory-label-files",1);
+    open.onupgradeneeded = () => open.result.createObjectStore("handles");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result, transaction = db.transaction("handles",mode);
+      const request = action(transaction.objectStore("handles"));
+      transaction.oncomplete = () => { db.close(); resolve(request.result); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  });
+}
+
+function renderBackup() {
+  const button = $("auto-save");
+  button.hidden = !canAutoSave;
+  button.textContent = auto.on ? "자동 저장 끄기" : auto.handle ? "자동 저장 다시 켜기" : "자동 저장 켜기";
+  if (auto.on) {
+    status("backup-status",auto.writing || unsaved || !auto.savedAt ? "자동 저장 켜짐 · " + auto.handle.name
+      : "자동 저장됨 · " + auto.handle.name + " · " + auto.savedAt.toLocaleTimeString("ko-KR"),"success");
+  } else if (auto.handle) {
+    status("backup-status","자동 저장이 멈춰 있습니다. \"자동 저장 다시 켜기\"를 눌러 주세요."
+      + (unsaved ? " 파일에 없는 변경 " + unsaved + "건" : ""),"error");
+  } else {
+    status("backup-status",unsaved ? "아직 파일로 저장하지 않은 변경 " + unsaved + "건" : "");
+  }
+}
+
+async function autoSave() {
+  if (!auto.on) return;
+  if (auto.writing) {
+    auto.again = true;
+    return;
+  }
+  auto.writing = true;
+  try {
+    do {
+      auto.again = false;
+      const bytes = XLSX.write(rosterWorkbook(),{type:"array",bookType:"xlsx",compression:true});
+      // The file is replaced only on close(), so an interrupted write leaves the previous version.
+      const writable = await auto.handle.createWritable();
+      await writable.write(bytes);
+      await writable.close();
+    } while (auto.again && auto.on);
+    auto.savedAt = new Date();
+    auto.writing = false;
+    setUnsaved(0);
+  } catch (error) {
+    auto.on = false;
+    if (error.name === "NotFoundError") {
+      await forgetAutoFile();
+      status("roster-status","자동 저장 파일이 없어졌습니다. 자동 저장을 다시 켜서 새 파일을 만드세요.","error");
+    } else status("roster-status","자동 저장하지 못했습니다. 엑셀을 다운로드해 두세요.","error");
+  } finally {
+    auto.writing = false;
+    renderBackup();
+  }
+}
+
+async function forgetAutoFile() {
+  auto.on = false;
+  auto.handle = null;
+  auto.savedAt = null;
+  await handleStore("readwrite",store => store.delete("roster")).catch(() => {});
+}
+
+async function startAutoSave() {
+  // The browser data was lost but the file was not: bring the items back before the file is rewritten.
+  if (rosterMissing) {
+    const file = await auto.handle.getFile();
+    if (file.size) {
+      const {added} = await importRoster(file);
+      if (added) status("roster-status","자동 저장 파일에서 명단 " + added + "건을 복원했습니다.","success");
+    }
+    rosterMissing = false;
+  }
+  auto.on = true;
+  persist(0);
+}
+
+async function toggleAutoSave() {
+  const button = $("auto-save");
+  button.disabled = true;
+  try {
+    if (auto.on) {
+      await forgetAutoFile();
+      status("roster-status","자동 저장을 껐습니다. 저장된 파일은 그대로 남아 있습니다.");
+    } else if (auto.handle) {
+      if (await auto.handle.requestPermission({mode:"readwrite"}) !== "granted") return;
+      status("roster-status","");
+      await startAutoSave();
+    } else {
+      auto.handle = await showSaveFilePicker({suggestedName:"불용처리_자동저장.xlsx",
+        types:[{description:"엑셀",accept:{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":[".xlsx"]}}]});
+      rosterMissing = false;  // A newly chosen file has nothing to restore.
+      status("roster-status","");
+      await startAutoSave();
+      await handleStore("readwrite",store => store.put(auto.handle,"roster"))
+        .catch(() => status("roster-status","이 브라우저는 파일을 기억하지 못해 다시 열면 자동 저장을 새로 켜야 합니다."));
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") status("roster-status","자동 저장을 켜지 못했습니다. " + (error.name === "NotFoundError"
+      ? "파일이 없어졌습니다. 다시 눌러 새 파일을 만드세요." : "엑셀을 다운로드해 두세요."),"error");
+    if (error.name === "NotFoundError") await forgetAutoFile();
+  } finally {
+    button.disabled = false;
+    renderBackup();
+  }
+}
+
+async function resumeAutoSave() {
+  if (!canAutoSave) return;
+  try {
+    auto.handle = await handleStore("readonly",store => store.get("roster")) || null;
+    if (auto.handle && await auto.handle.queryPermission({mode:"readwrite"}) === "granted") await startAutoSave();
+  } catch { /* The button stays available to try again. */ }
+  renderBackup();
 }
 
 function filePicker(inputId, dropId, handler) {
@@ -1017,5 +1210,9 @@ $("adjust-cancel").addEventListener("click",() => {
 bindAdjustGestures();
 window.addEventListener("pagehide",closeCamera);
 $("export").addEventListener("click",exportWorkbook);
+$("auto-save").addEventListener("click",toggleAutoSave);
+filePicker("roster-file","roster-drop",files => loadRoster(files[0]));
 renderRoster();
+renderBackup();
+resumeAutoSave();
 loadDefaultSource();

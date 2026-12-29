@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="라벨 사진에서 물품번호를 읽고, 원본 엑셀에서 찾아 새 명단을 만듭니다.">
   <title>물품 라벨 스캔</title>
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
   <script defer src="vendor/xlsx.js"></script>
   <script defer src="label-region.js"></script>
-  <script defer src="app.js?v=11"></script>
+  <script defer src="app.js?v=12"></script>
 </head>
 <body>
   <header><div class="bar"><span class="brand-icon" aria-hidden="true">▦</span> 물품관리 <span class="divider"></span> <span class="muted">라벨 스캔</span></div></header>
@@ -73,8 +73,14 @@
     <section class="card roster" aria-labelledby="roster-title">
       <div class="roster-head">
         <div><h2 id="roster-title">불용처리 대상 명단 <span id="count">0</span></h2><p>대상 물품을 확인한 뒤 엑셀로 저장하세요.</p></div>
-        <button class="primary" id="export" disabled>엑셀 다운로드</button>
+        <div class="roster-actions">
+          <label class="camera-native" id="roster-drop">명단 불러오기<input id="roster-file" type="file" accept=".xlsx"></label>
+          <button type="button" id="auto-save" hidden>자동 저장 켜기</button>
+          <button class="primary" id="export" disabled>엑셀 다운로드</button>
+        </div>
       </div>
+      <p class="status" id="backup-status" role="status"></p>
+      <p class="status" id="roster-status" role="status"></p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>품명</th><th>물품고유번호</th><th>G2B 목록번호</th><th>설치장소</th><th>취득금액</th><th><span class="sr">삭제</span></th></tr></thead>
